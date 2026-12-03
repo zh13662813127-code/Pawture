@@ -95,7 +95,7 @@ public struct CatEncounters {
             let beat = running.beats[running.index]
             if running.index == running.beats.count - 1 {
                 scene = nil
-                nextProbe = time + 155 + 110 * roll()
+                nextProbe = time + 68 + 38 * roll()
             } else {
                 running.started = time
                 running.due = time + beat.seconds
@@ -104,9 +104,9 @@ public struct CatEncounters {
             return beat.cues
         }
 
-        guard let nextProbe else { self.nextProbe = time + 37; return [] }
+        guard let nextProbe else { self.nextProbe = time + 12; return [] }
         guard time >= nextProbe else { return [] }
-        self.nextProbe = time + 24 + 15 * roll()
+        self.nextProbe = time + 12 + 8 * roll()
         guard bounds.width >= 120, bounds.height >= 40 else { return [] }
         // Opposite corners on the same edge are neighbors for this purpose;
         // two diagonal corners are not. Within this set, favor a nearby peer.
@@ -115,7 +115,7 @@ public struct CatEncounters {
             for b in cats where a.profile.id != b.profile.id && b.available && (b.awake || b.action == .nap) {
                 let separation = distance(a.position, b.position)
                 let onEdge = sameEdge(a.position, b.position, in: bounds)
-                guard separation <= 230 || onEdge else { continue }
+                guard separation <= 560 || onEdge else { continue }
                 let score = 0.42 * (onEdge ? 1 : 0) - min(separation / 2300, 0.65) +
                     0.22 * a.profile.personality.curious + 0.12 * a.profile.personality.clingy + 0.55 * roll()
                 if best == nil || score > best!.score { best = (a, b, score) }
@@ -123,7 +123,7 @@ public struct CatEncounters {
         }
         guard let (a,b,_) = best else { return [] }
         let p = a.profile.personality, q = b.profile.personality
-        guard roll() < 0.36 + 0.20 * p.curious + 0.18 * p.clingy - 0.10 * p.independent else { return [] }
+        guard roll() < 0.56 + 0.22 * p.curious + 0.16 * p.clingy - 0.10 * p.independent else { return [] }
         let nap = 0.11 + 0.40 * (p.sleepy + q.sleepy) / 2
         let chase = mode == .mischief ? 0.06 + 0.28 * min(p.playful, q.playful) : 0
         let draw = roll()

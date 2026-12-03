@@ -510,20 +510,21 @@ struct CatRestRenderer: Sendable {
                     }
                 }
                 if showPads, case .leg = surface {
-                    // Pads face the viewer on the near paws, which makes the
-                    // rotation from side-lying to belly-up legible.
+                    // Pads face the viewer on the near paws, softly blended into photographed fur.
                     let o = p - tube.end
                     let front = simd_dot(o,tube.endDirection)/tube.tip
                     let spread = simd_dot(o,normal(tube.endDirection))/tube.tip
-                    var pad = 1-soft(0.80,1.07,hypot((front+0.06)/0.31,spread/0.40))
-                    for (f,w) in [(0.46,-0.43),(0.58,-0.14),(0.57,0.16),(0.43,0.43)] {
-                        let radial = hypot((front-f)/0.19,(spread-w)/0.13)
-                        pad = max(pad,1-soft(0.73,1.16,radial))
+                    var pad = 1-soft(0.68,1.16,hypot((front+0.05)/0.28,spread/0.36))
+                    for (f,w) in [(0.44,-0.38),(0.55,-0.13),(0.54,0.14),(0.42,0.38)] {
+                        let radial = hypot((front-f)/0.17,(spread-w)/0.12)
+                        pad = max(pad,1-soft(0.60,1.22,radial))
                     }
                     if pad > 0, let nose = coat.joints[.nose] {
                         let pink = coat.sample(nose + V(spread,front)*coat.eyeDistance*0.035)
                         if pink.w > 0.8 {
-                            for k in 0..<3 { col[k] = mix(col[k],pink[k]*0.82,pad*0.87) }
+                            let softPad = pad * 0.66
+                            let warmTint: [Double] = [min(255, pink.x * 0.96 + 10), pink.y * 0.90, pink.z * 0.88]
+                            for k in 0..<3 { col[k] = mix(col[k], warmTint[k], softPad) }
                         }
                     }
                 }

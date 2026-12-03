@@ -18,6 +18,66 @@ public enum CatTrait: String, CaseIterable, Codable, Identifiable, Sendable {
         case .independent: "独立"
         }
     }
+
+    public var hint: String {
+        switch self {
+        case .playful: "爱走动、爱扑逗猫棒，捣乱模式下更爱突然乱跑"
+        case .clingy: "更常主动凑到光标旁蹭手，摸久了更容易翻肚皮"
+        case .sleepy: "更常蜷着打盹，冬天会睡得更沉更久"
+        case .curious: "喜欢抬头张望，被吵醒时更容易伸懒腰起来看看"
+        case .independent: "更喜欢自己待着理毛，不太会主动打扰你"
+        }
+    }
+}
+
+public struct CatPersonalityPreset: Identifiable, Sendable {
+    public let id: String
+    public let title: String
+    public let subtitle: String
+    public let personality: CatPersonality
+
+    public static let all: [CatPersonalityPreset] = [
+        CatPersonalityPreset(
+            id: "clingy",
+            title: "粘人精",
+            subtitle: "爱蹭手、爱翻肚皮",
+            personality: CatPersonality(playful: 0.45, clingy: 0.90, sleepy: 0.55, curious: 0.65, independent: 0.15)
+        ),
+        CatPersonalityPreset(
+            id: "sleepy",
+            title: "爱睡冬猫",
+            subtitle: "大部分时间蜷在桌角打盹",
+            personality: CatPersonality(playful: 0.22, clingy: 0.58, sleepy: 0.92, curious: 0.30, independent: 0.48)
+        ),
+        CatPersonalityPreset(
+            id: "playful",
+            title: "淘气拆家",
+            subtitle: "爱追逗猫棒、爱满屏撒欢",
+            personality: CatPersonality(playful: 0.92, clingy: 0.48, sleepy: 0.24, curious: 0.85, independent: 0.42)
+        ),
+        CatPersonalityPreset(
+            id: "aloof",
+            title: "高冷主子",
+            subtitle: "安静独处，偶尔赏脸看你一眼",
+            personality: CatPersonality(playful: 0.28, clingy: 0.18, sleepy: 0.62, curious: 0.50, independent: 0.90)
+        )
+    ]
+}
+
+public enum NameTagMode: String, CaseIterable, Identifiable, Sendable {
+    case hover
+    case always
+    case hidden
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .hover: "悬停显示"
+        case .always: "始终显示"
+        case .hidden: "隐藏"
+        }
+    }
 }
 
 public struct CatPersonality: Codable, Equatable, Sendable {
@@ -190,11 +250,11 @@ public enum BehaviorEngine {
                                winter: Double, visitAvailable: Bool, roll: Double) -> CatAction {
         let climate = min(1, max(-1, winter))
         var choices: [(CatAction, Double)] = [
-            (.nap, (0.18 + 0.60 * p.sleepy) * (1 + climate * 0.12)),
-            (.loaf, (0.28 + 0.22 * p.sleepy) * (1 + climate * 0.05)),
-            (.watch, 0.23 + 0.23 * p.curious),
+            (.nap, (0.14 + 0.44 * p.sleepy) * (1 + climate * 0.12)),
+            (.loaf, (0.24 + 0.18 * p.sleepy) * (1 + climate * 0.05)),
+            (.watch, 0.22 + 0.24 * p.curious),
             (.groom, 0.10 + 0.10 * p.independent),
-            (.wander, 0.12 + 0.27 * p.playful + 0.11 * p.independent)
+            (.wander, 0.24 + 0.34 * p.playful + 0.16 * p.curious)
         ]
         if visitAvailable {
             choices.append((.approach, 0.05 + 0.27 * p.clingy * (1 - 0.5 * p.independent)))
@@ -215,10 +275,10 @@ public enum BehaviorEngine {
                             winter: Double, roll: Double) -> TimeInterval {
         let r = max(0, min(1, roll))
         switch action {
-        case .nap: return (132 + 162 * p.sleepy + 144 * r) * (1 + winter * 0.09)
-        case .loaf: return 27 + 36 * p.sleepy + 54 * r
-        case .watch: return 14 + 26 * r
-        case .groom: return 8 + 14 * r
+        case .nap: return (132 + 120 * p.sleepy + 90 * r) * (1 + winter * 0.09)
+        case .loaf: return 11 + 15 * p.sleepy + 16 * r
+        case .watch: return 5 + 10 * r
+        case .groom: return 5 + 7 * r
         case .bellyUp: return 8 + 5 * r
         case .petRub: return 4 + 2 * r
         case .sleepMurmur: return 2.3

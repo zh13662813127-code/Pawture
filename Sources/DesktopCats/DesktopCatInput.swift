@@ -1,11 +1,24 @@
 import AppKit
 
+struct DesktopCatContext {
+    let name: String
+    let statusTitle: String
+    let isSleeping: Bool
+    let isMischief: Bool
+}
+
 struct DesktopCatCommands {
     let pick: (CGPoint) -> UUID?
     let down: (UUID, CGPoint) -> Void
     let move: (UUID, CGPoint) -> Void
     let up: (UUID, Bool) -> Void
     let aside: (UUID) -> Void
+    let context: (UUID) -> DesktopCatContext?
+    let pet: (UUID) -> Void
+    let toggleNap: (UUID) -> Void
+    let toggleMode: () -> Void
+    let openPanel: () -> Void
+    let hideOverlay: () -> Void
 }
 
 /// Only a patch of fur under the pointer can own a press. The desktop-sized
@@ -110,10 +123,39 @@ final class DesktopCatInput: NSView {
 
     override func rightMouseDown(with event: NSEvent) {
         menuCat = input?.pick(point(event)) ?? armed
-        guard menuCat != nil else { return }
+        guard let id = menuCat else { return }
         let menu = NSMenu()
-        let item = menu.addItem(withTitle: "让到屏幕另一边", action: #selector(sendAside), keyEquivalent: "")
-        item.target = self
+        if let ctx = input?.context(id) {
+            let header = NSMenuItem(title: "\(ctx.name) · \(ctx.statusTitle)", action: nil, keyEquivalent: "")
+            header.isEnabled = false
+            menu.addItem(header)
+            menu.addItem(.separator())
+
+            let petItem = menu.addItem(withTitle: "摸摸\(ctx.name)", action: #selector(petCat), keyEquivalent: "")
+            petItem.target = self
+
+            let restTitle = ctx.isSleeping ? "叫醒\(ctx.name)（伸懒腰）" : "让\(ctx.name)蜷着小睡"
+            let restItem = menu.addItem(withTitle: restTitle, action: #selector(toggleNap), keyEquivalent: "")
+            restItem.target = self
+
+            let asideItem = menu.addItem(withTitle: "让到屏幕另一边", action: #selector(sendAside), keyEquivalent: "")
+            asideItem.target = self
+
+            menu.addItem(.separator())
+
+            let modeTitle = ctx.isMischief ? "切回陪伴模式" : "开启捣乱模式（可玩逗猫棒）"
+            let modeItem = menu.addItem(withTitle: modeTitle, action: #selector(toggleMode), keyEquivalent: "")
+            modeItem.target = self
+
+            let panelItem = menu.addItem(withTitle: "打开控制面板…", action: #selector(openPanel), keyEquivalent: "")
+            panelItem.target = self
+
+            let hideItem = menu.addItem(withTitle: "暂时隐藏桌面猫咪", action: #selector(hideOverlay), keyEquivalent: "")
+            hideItem.target = self
+        } else {
+            let item = menu.addItem(withTitle: "让到屏幕另一边", action: #selector(sendAside), keyEquivalent: "")
+            item.target = self
+        }
         NSMenu.popUpContextMenu(menu, with: event, for: self)
         menuCat = nil
         refresh()
@@ -121,5 +163,25 @@ final class DesktopCatInput: NSView {
 
     @objc private func sendAside() {
         if let menuCat { input?.aside(menuCat) }
+    }
+
+    @objc private func petCat() {
+        if let menuCat { input?.pet(menuCat) }
+    }
+
+    @objc private func toggleNap() {
+        if let menuCat { input?.toggleNap(menuCat) }
+    }
+
+    @objc private func toggleMode() {
+        input?.toggleMode()
+    }
+
+    @objc private func openPanel() {
+        input?.openPanel()
+    }
+
+    @objc private func hideOverlay() {
+        input?.hideOverlay()
     }
 }

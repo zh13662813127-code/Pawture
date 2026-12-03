@@ -1,3 +1,4 @@
+import AppKit
 import DesktopCatsCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -5,14 +6,28 @@ import UniformTypeIdentifiers
 private enum AppSection: String, CaseIterable, Identifiable {
     case scene
     case cats
+    case preferences
 
     var id: String { rawValue }
-    var title: String { self == .scene ? "桌面活动" : "我的猫咪" }
-    var symbol: String { self == .scene ? "sparkles.rectangle.stack" : "pawprint.fill" }
+    var title: String {
+        switch self {
+        case .scene: "桌面活动"
+        case .cats: "我的猫咪"
+        case .preferences: "桌面设置"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .scene: "sparkles.rectangle.stack"
+        case .cats: "pawprint.fill"
+        case .preferences: "slider.horizontal.3"
+        }
+    }
 }
 
 struct ContentView: View {
     @ObservedObject var store: CatStore
+    @Environment(\.openWindow) private var openWindow
     @State private var section: AppSection = .scene
     @State private var selectedCatID: UUID?
     @State private var photoTargetID: UUID?
@@ -28,10 +43,18 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 header
                 Rectangle().fill(Palette.line).frame(height: 1)
-                if section == .scene {
+                switch section {
+                case .scene:
                     scenePage
-                } else {
-                    CatEditorView(store: store, selectedCatID: $selectedCatID, onChoosePhoto: choosePhoto)
+                case .cats:
+                    CatEditorView(
+                        store: store,
+                        selectedCatID: $selectedCatID,
+                        onChoosePhoto: choosePhoto,
+                        onDropPhoto: { url, id in importPhotoURL(url, for: id) }
+                    )
+                case .preferences:
+                    PreferencesView(store: store)
                 }
             }
         }
@@ -53,17 +76,22 @@ struct ContentView: View {
                     Color.black.opacity(0.18).ignoresSafeArea()
                     HStack(spacing: 11) {
                         ProgressView()
-                        Text("正在本机生成猫咪剪影…")
+                        Text("正在本机生成猫咪剪影与动作骨架…")
                             .font(.system(size: 13, weight: .medium))
                     }
                     .padding(.horizontal, 18)
                     .padding(.vertical, 14)
-                    .background(.white, in: RoundedRectangle(cornerRadius: 8))
+                    .background(.white, in: RoundedRectangle(cornerRadius: 10))
+                    .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
                 }
             }
         }
         .onAppear {
             if selectedCatID == nil { selectedCatID = store.cats.first?.id }
+            store.onOpenControlPanel = {
+                openWindow(id: "main")
+                NSApplication.shared.activate(ignoringOtherApps: true)
+            }
         }
     }
 
@@ -74,13 +102,14 @@ struct ContentView: View {
                     .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(Palette.terracotta)
                     .frame(width: 38, height: 38)
-                    .background(.white.opacity(0.8), in: RoundedRectangle(cornerRadius: 8))
+                    .background(.white.opacity(0.88), in: RoundedRectangle(cornerRadius: 10))
+                    .shadow(color: .black.opacity(0.05), radius: 3, y: 1)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("爪影")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(Palette.ink)
                     Text("Pawture")
-                        .font(.system(size: 9, weight: .medium, design: .rounded))
+                        .font(.system(size: 10, weight: .medium, design: .rounded))
                         .foregroundStyle(Palette.muted)
                 }
             }
@@ -98,22 +127,36 @@ struct ContentView: View {
                         Text(item.title)
                             .font(.system(size: 13, weight: .medium))
                         Spacer(minLength: 0)
+                        if item == .cats {
+                            Text("\(store.cats.count)")
+                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                .foregroundStyle(Palette.muted)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Palette.paper, in: Capsule())
+                        }
                     }
                     .foregroundStyle(section == item ? Palette.ink : Palette.muted)
                     .padding(.horizontal, 12)
                     .frame(height: 40)
                     .background(section == item ? .white : .clear, in: RoundedRectangle(cornerRadius: 8))
+                    .shadow(color: section == item ? .black.opacity(0.04) : .clear, radius: 2, y: 1)
                 }
                 .buttonStyle(.plain)
             }
 
             Spacer(minLength: 20)
 
-            HStack(spacing: 7) {
-                Image(systemName: "lock.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                Text("照片只保存在这台 Mac")
-                    .font(.system(size: 10, weight: .medium))
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 7) {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text("照片只保存在这台 Mac")
+                        .font(.system(size: 10, weight: .medium))
+                }
+                Text("右键桌面猫咪可快速互动或隐藏")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Palette.muted.opacity(0.85))
             }
             .foregroundStyle(Palette.muted)
             .padding(.horizontal, 8)
@@ -121,7 +164,7 @@ struct ContentView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 19)
-        .frame(width: 190)
+        .frame(width: 202)
         .background(Palette.sidebar)
     }
 
@@ -131,7 +174,9 @@ struct ContentView: View {
                 Text(section.title)
                     .font(.system(size: 21, weight: .semibold))
                     .foregroundStyle(Palette.ink)
-                Text("桌面猫咪 · 试运行")
+                Text(store.overlayVisible
+                     ? "\(store.cats.count) 只小猫正在桌边 · \(store.mode == .mischief ? "捣乱模式（可玩逗猫棒）" : "安静陪伴模式")"
+                     : "桌面猫咪已暂时收起，随时可重新唤出")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Palette.muted)
             }
@@ -140,7 +185,7 @@ struct ContentView: View {
                 Circle()
                     .fill(store.overlayVisible ? Palette.leaf : Palette.muted)
                     .frame(width: 8, height: 8)
-                Text(store.overlayVisible ? "桌面猫咪在线" : "桌面猫咪已隐藏")
+                Text(store.overlayVisible ? "桌面在线" : "已隐藏")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Palette.muted)
             }
@@ -154,23 +199,25 @@ struct ContentView: View {
             .frame(width: 168)
         }
         .padding(.horizontal, 23)
-        .padding(.vertical, 17)
+        .padding(.vertical, 16)
     }
 
     private var scenePage: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 18) {
-                VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         Circle()
                             .fill(store.overlayVisible ? Palette.leaf : Palette.muted)
                             .frame(width: 8, height: 8)
                         Text(store.overlayVisible ? "猫咪正在桌面活动" : "猫咪暂时休息")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(Palette.ink)
                     }
-                    Text(store.mode == .mischief ? "捣乱模式" : "陪伴模式")
-                        .font(.system(size: 11, weight: .medium))
+                    Text(store.mode == .mischief
+                         ? "在醒着的猫旁晃动鼠标再停住，它会伏低扑向逗猫棒。"
+                         : "轻划猫背可以摸摸它；按住猫身可拖到不挡字的位置。")
+                        .font(.system(size: 11))
                         .foregroundStyle(Palette.muted)
                 }
                 Spacer()
@@ -179,18 +226,11 @@ struct ContentView: View {
                     store.soundEnabled.toggle()
                 } label: {
                     Image(systemName: store.soundEnabled ? "speaker.wave.2" : "speaker.slash")
-                        .frame(width: 24, height: 24)
+                        .frame(width: 26, height: 26)
                 }
                 .buttonStyle(.borderless)
                 .help(store.soundEnabled ? "静音" : "打开猫咪声音")
                 .accessibilityLabel(store.soundEnabled ? "静音" : "打开猫咪声音")
-                Picker("季节作息", selection: $store.seasonSetting) {
-                    ForEach(SeasonSetting.allCases, id: \.self) { setting in
-                        Text(setting.title).tag(setting)
-                    }
-                }
-                .pickerStyle(.menu)
-                .fixedSize()
                 Divider().frame(height: 18)
                 Toggle("显示桌面猫咪", isOn: $store.overlayVisible)
                     .toggleStyle(.switch)
@@ -198,31 +238,51 @@ struct ContentView: View {
                     .font(.system(size: 12, weight: .medium))
                     .fixedSize()
             }
-            .padding(20)
-            .background(.white.opacity(0.72), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Palette.line, lineWidth: 1))
+            .padding(.horizontal, 18)
+            .padding(.vertical, 14)
+            .background(.white.opacity(0.78), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Palette.line, lineWidth: 1))
 
             ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 330), spacing: 14)], spacing: 14) {
-                    ForEach(store.cats) { cat in
-                        CatActionCard(cat: cat, store: store) {
-                            selectedCatID = cat.id
-                            section = .cats
+                VStack(alignment: .leading, spacing: 16) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 340), spacing: 14)], spacing: 14) {
+                        ForEach(store.cats) { cat in
+                            CatActionCard(cat: cat, store: store) {
+                                selectedCatID = cat.id
+                                section = .cats
+                            }
                         }
                     }
+                    .padding(1)
+
+                    if !store.activityLog.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "clock")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Palette.terracotta)
+                                Text("最近动态")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(Palette.ink)
+                            }
+                            ForEach(store.activityLog.prefix(4)) { entry in
+                                HStack(spacing: 8) {
+                                    Text(entry.date, format: .dateTime.hour().minute().second())
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(Palette.muted)
+                                    Text(entry.message)
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(Palette.ink.opacity(0.88))
+                                    Spacer(minLength: 0)
+                                }
+                            }
+                        }
+                        .padding(14)
+                        .background(.white.opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Palette.line, lineWidth: 1))
+                    }
                 }
-                .padding(1)
             }
-
-            HStack(spacing: 8) {
-                Image(systemName: "pawprint")
-                    .foregroundStyle(Palette.terracotta)
-                Text(store.overlayVisible ? store.latestEvent : "桌面猫咪已隐藏")
-                    .foregroundStyle(Palette.muted)
-            }
-            .font(.system(size: 11, weight: .medium))
-
-            Spacer(minLength: 0)
         }
         .padding(18)
     }
@@ -264,6 +324,10 @@ struct ContentView: View {
         guard case .success(let urls) = result,
               let sourceURL = urls.first,
               let targetID = photoTargetID else { return }
+        importPhotoURL(sourceURL, for: targetID)
+    }
+
+    private func importPhotoURL(_ sourceURL: URL, for targetID: UUID) {
         importing = true
         Task {
             do {
@@ -305,16 +369,42 @@ private struct CatActionCard: View {
     @State private var tracker = PettingTracker()
     @State private var surface = CatTouchSurface()
 
+    private var liveAction: CatAction {
+        store.liveActions[cat.id] ?? action
+    }
+
+    private var petCount: Int {
+        store.petCounts[cat.id] ?? 0
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(cat.name).font(.headline)
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(cat.name)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Palette.ink)
+                        Text(liveAction.title)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(Palette.leaf)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2.5)
+                            .background(Palette.leaf.opacity(0.11), in: Capsule())
+                    }
+                    if petCount > 0 {
+                        Text("已互动抚摸 \(petCount) 次")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Palette.muted)
+                    }
+                }
                 Spacer()
                 Button("性格与形象", action: edit)
                     .buttonStyle(.link)
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Palette.leaf)
             }
-            TimelineView(.animation(minimumInterval: 1.0 / 16)) { frame in
+            TimelineView(.animation(minimumInterval: 1.0 / 45)) { frame in
                 RiggedCatPhotoView(profile: cat, action: action,
                                    elapsed: max(0, frame.date.timeIntervalSince(started)),
                                    onVisibleFrame: { surface.present($0, for: cat.photoURL) },
@@ -332,31 +422,52 @@ private struct CatActionCard: View {
                     .accessibilityIdentifier("panel-cat-\(cat.id)")
             }
             .frame(maxWidth: .infinity)
-            .background(Palette.stageSky, in: RoundedRectangle(cornerRadius: 8))
+            .background(
+                LinearGradient(
+                    colors: [Palette.stageSky.opacity(0.9), Palette.paper],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                in: RoundedRectangle(cornerRadius: 9)
+            )
             if cat.rigBlueprint == nil {
                 Button("设置猫咪照片", action: edit)
+                    .buttonStyle(.borderedProminent)
+                    .tint(Palette.leaf)
             } else {
-                HStack {
-                    ForEach([CatAction.wander, .loaf, .nap, .wakeStretch, .petRub, .bellyUp]) { pose in
-                        Button {
-                            store.preview(pose, for: cat)
-                        } label: {
-                            Text(label(pose))
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("在桌面试演动作")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Palette.muted)
+                    HStack(spacing: 6) {
+                        ForEach([CatAction.wander, .loaf, .nap, .wakeStretch, .petRub, .bellyUp]) { pose in
+                            Button {
+                                store.preview(pose, for: cat)
+                            } label: {
+                                Text(label(pose))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .tint(action == pose ? Palette.leaf : Palette.ink)
+                            .accessibilityLabel("\(cat.name) · \(label(pose))")
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .tint(action == pose ? Palette.leaf : Palette.ink)
-                        .accessibilityLabel("\(cat.name) · \(label(pose))")
                     }
                 }
             }
         }
-        .padding(15)
-        .background(.white.opacity(0.8), in: RoundedRectangle(cornerRadius: 10))
+        .padding(16)
+        .background(.white.opacity(0.84), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Palette.line, lineWidth: 1))
         .onChange(of: store.poseRequest?.id) { _, _ in
             guard let request = store.poseRequest, request.catID == cat.id else { return }
             tracker = PettingTracker()
             begin(request.action)
+        }
+        .onChange(of: store.liveActions[cat.id]) { _, synced in
+            guard let synced, deadline == .distantFuture, synced != action else { return }
+            action = synced
+            started = .now
         }
         .task(id: deadline) {
             guard deadline != .distantFuture else { return }
@@ -386,7 +497,8 @@ private struct CatActionCard: View {
     }
 
     private func respond(_ response: CatAction) {
-        store.voice(for: response, from: action)
+        store.recordPet(for: cat.id)
+        store.voice(for: response, from: action, catID: cat.id)
         store.latestEvent = cat.name + response.title + "。"
         begin(response)
     }
@@ -431,6 +543,9 @@ private struct CatEditorView: View {
     @ObservedObject var store: CatStore
     @Binding var selectedCatID: UUID?
     let onChoosePhoto: (UUID) -> Void
+    let onDropPhoto: (URL, UUID) -> Void
+    @State private var confirmDeleteID: UUID?
+    @State private var isDropTargeted = false
 
     private var selectedProfile: CatProfile? {
         store.cats.first(where: { $0.id == selectedCatID })
@@ -440,7 +555,7 @@ private struct CatEditorView: View {
         HStack(alignment: .top, spacing: 16) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("猫咪")
+                    Text("猫咪列表")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Palette.muted)
                     Spacer()
@@ -455,30 +570,42 @@ private struct CatEditorView: View {
                     .buttonStyle(.plain)
                     .help("添加猫咪")
                 }
-                ForEach(store.cats) { cat in
-                    Button {
-                        selectedCatID = cat.id
-                    } label: {
-                        HStack(spacing: 9) {
-                            CatPhotoView(profile: cat)
-                                .frame(width: 37, height: 44)
-                                .background(Palette.stageSky, in: RoundedRectangle(cornerRadius: 6))
-                            Text(cat.name)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(Palette.ink)
-                            Spacer(minLength: 0)
+                ScrollView {
+                    VStack(spacing: 6) {
+                        ForEach(store.cats) { cat in
+                            Button {
+                                selectedCatID = cat.id
+                            } label: {
+                                HStack(spacing: 9) {
+                                    CatPhotoView(profile: cat)
+                                        .frame(width: 37, height: 44)
+                                        .background(Palette.stageSky, in: RoundedRectangle(cornerRadius: 6))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(cat.name)
+                                            .font(.system(size: 12.5, weight: .medium))
+                                            .foregroundStyle(Palette.ink)
+                                            .lineLimit(1)
+                                        Text(cat.rigBlueprint == nil ? "待选照片" : (store.liveActions[cat.id]?.title ?? "在线"))
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(Palette.muted)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(7)
+                                .background(selectedCatID == cat.id ? .white : .clear, in: RoundedRectangle(cornerRadius: 8))
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .padding(7)
-                        .background(selectedCatID == cat.id ? .white : .clear, in: RoundedRectangle(cornerRadius: 8))
                     }
-                    .buttonStyle(.plain)
                 }
-                Spacer()
+                Spacer(minLength: 0)
             }
             .padding(14)
-            .frame(width: 194)
+            .frame(width: 204)
             .frame(maxHeight: .infinity)
-            .background(.white.opacity(0.66), in: RoundedRectangle(cornerRadius: 8))
+            .background(.white.opacity(0.68), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Palette.line, lineWidth: 1))
 
             if let profile = selectedProfile {
                 profileEditor(profile)
@@ -491,17 +618,54 @@ private struct CatEditorView: View {
         .onAppear {
             if selectedCatID == nil { selectedCatID = store.cats.first?.id }
         }
+        .alert("移除这只猫咪？", isPresented: Binding(
+            get: { confirmDeleteID != nil },
+            set: { if !$0 { confirmDeleteID = nil } }
+        )) {
+            Button("取消", role: .cancel) { confirmDeleteID = nil }
+            Button("移除", role: .destructive) {
+                if let id = confirmDeleteID {
+                    store.removeCat(id)
+                    selectedCatID = store.cats.first?.id
+                    confirmDeleteID = nil
+                }
+            }
+        } message: {
+            Text("它会从桌面和列表中移除，不会删除你电脑里的原始照片。")
+        }
     }
 
     private func profileEditor(_ profile: CatProfile) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 17) {
+            VStack(alignment: .leading, spacing: 18) {
                 HStack(alignment: .center, spacing: 22) {
-                    CatPhotoView(profile: profile)
-                        .frame(width: 196, height: 234)
-                        .background(Palette.stageSky, in: RoundedRectangle(cornerRadius: 8))
+                    ZStack(alignment: .bottom) {
+                        CatPhotoView(profile: profile)
+                            .frame(width: 196, height: 224)
+                            .background(Palette.stageSky, in: RoundedRectangle(cornerRadius: 10))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .stroke(isDropTargeted ? Palette.leaf : Palette.line,
+                                            style: StrokeStyle(lineWidth: isDropTargeted ? 2 : 1, dash: isDropTargeted ? [5, 4] : []))
+                            )
+                        Text(isDropTargeted ? "松开以更换照片" : "支持直接拖入照片")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(isDropTargeted ? Palette.leaf : Palette.muted)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(.white.opacity(0.86), in: Capsule())
+                            .padding(.bottom, 8)
+                    }
+                    .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                        guard let item = providers.first else { return false }
+                        _ = item.loadObject(ofClass: URL.self) { url, _ in
+                            guard let url else { return }
+                            Task { @MainActor in onDropPhoto(url, profile.id) }
+                        }
+                        return true
+                    }
 
-                    VStack(alignment: .leading, spacing: 13) {
+                    VStack(alignment: .leading, spacing: 12) {
                         Text("专属形象")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(Palette.muted)
@@ -509,60 +673,118 @@ private struct CatEditorView: View {
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 15, weight: .medium))
                             .frame(maxWidth: 270)
-                        Button {
-                            onChoosePhoto(profile.id)
-                        } label: {
-                            Label("更换照片", systemImage: "photo.badge.plus")
-                                .font(.system(size: 12, weight: .semibold))
+                        HStack(spacing: 10) {
+                            Button {
+                                onChoosePhoto(profile.id)
+                            } label: {
+                                Label("更换照片", systemImage: "photo.badge.plus")
+                                    .font(.system(size: 12, weight: .semibold))
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Palette.leaf)
+
+                            if store.cats.count > 1 {
+                                Button(role: .destructive) {
+                                    confirmDeleteID = profile.id
+                                } label: {
+                                    Label("移除", systemImage: "trash")
+                                        .font(.system(size: 12, weight: .medium))
+                                }
+                                .buttonStyle(.bordered)
+                            }
                         }
-                        .buttonStyle(.bordered)
-                        .tint(Palette.leaf)
+                        Text(profile.rigBlueprint == nil
+                             ? "请选择一张只有它、脸和身体轮廓清晰的照片。"
+                             : "已完成本机轮廓与关键点识别，可响应抚摸与互动。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Palette.muted)
                     }
                     Spacer(minLength: 0)
                 }
-                .padding(.bottom, 2)
 
                 Rectangle().fill(Palette.line).frame(height: 1)
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("性格")
-                        .font(.system(size: 16, weight: .semibold))
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("性格预设")
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Palette.ink)
-                    Text("每一项都可以单独调整")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Palette.muted)
-                }
-
-                ForEach(CatTrait.allCases) { trait in
-                    HStack(spacing: 16) {
-                        Text(trait.title)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Palette.ink)
-                            .frame(width: 50, alignment: .leading)
-                        Slider(value: traitBinding(trait, profile: profile), in: 0...1)
-                            .tint(Palette.leaf)
-                        Text("\(Int(profile.personality.value(for: trait) * 100))")
-                            .font(.system(size: 10, weight: .medium, design: .rounded))
-                            .foregroundStyle(Palette.muted)
-                            .monospacedDigit()
-                            .frame(width: 28, alignment: .trailing)
+                    HStack(spacing: 8) {
+                        ForEach(CatPersonalityPreset.all) { preset in
+                            Button {
+                                apply(preset.personality, to: profile)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(preset.title)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(Palette.ink)
+                                    Text(preset.subtitle)
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(Palette.muted)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    profile.personality == preset.personality ? Palette.leaf.opacity(0.14) : Palette.paper,
+                                    in: RoundedRectangle(cornerRadius: 8)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(profile.personality == preset.personality ? Palette.leaf : Palette.line, lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    .frame(maxWidth: 520)
                 }
 
-                HStack(spacing: 7) {
-                    Image(systemName: "lock.fill")
-                    Text("照片与性格数据保存在本机")
+                VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("性格微调")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Palette.ink)
+                        Text("每一项都会真实影响它在桌面的作息与互动倾向")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Palette.muted)
+                    }
+
+                    ForEach(CatTrait.allCases) { trait in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 14) {
+                                Text(trait.title)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(Palette.ink)
+                                    .frame(width: 48, alignment: .leading)
+                                Slider(value: traitBinding(trait, profile: profile), in: 0...1)
+                                    .tint(Palette.leaf)
+                                Text("\(Int(profile.personality.value(for: trait) * 100))")
+                                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                                    .foregroundStyle(Palette.muted)
+                                    .monospacedDigit()
+                                    .frame(width: 30, alignment: .trailing)
+                            }
+                            Text(trait.hint)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(Palette.muted)
+                                .padding(.leading, 62)
+                        }
+                        .frame(maxWidth: 560)
+                    }
                 }
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(Palette.muted)
-                .padding(.top, 8)
             }
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(.white.opacity(0.72), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Palette.line, lineWidth: 1))
+        .background(.white.opacity(0.76), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Palette.line, lineWidth: 1))
+    }
+
+    private func apply(_ personality: CatPersonality, to profile: CatProfile) {
+        guard let index = store.cats.firstIndex(where: { $0.id == profile.id }) else { return }
+        var updated = store.cats[index]
+        updated.personality = personality
+        store.update(updated)
     }
 
     private func nameBinding(for profile: CatProfile) -> Binding<String> {
@@ -587,5 +809,145 @@ private struct CatEditorView: View {
                 store.update(updated)
             }
         )
+    }
+}
+
+private struct PreferencesView: View {
+    @ObservedObject var store: CatStore
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                preferenceCard(title: "桌面呈现", subtitle: "调整猫咪在屏幕上的大小与视觉细节") {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(spacing: 14) {
+                            Text("猫咪大小")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .frame(width: 82, alignment: .leading)
+                            Slider(value: $store.catScale, in: 0.65...1.5, step: 0.05)
+                                .tint(Palette.leaf)
+                            Text("\(Int((store.catScale * 100).rounded()))%")
+                                .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                                .foregroundStyle(Palette.muted)
+                                .monospacedDigit()
+                                .frame(width: 42, alignment: .trailing)
+                            Button("重置") { store.catScale = 1.0 }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                        }
+
+                        HStack(spacing: 14) {
+                            Text("名字标签")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .frame(width: 82, alignment: .leading)
+                            Picker("名字标签", selection: $store.nameTagMode) {
+                                ForEach(NameTagMode.allCases) { mode in
+                                    Text(mode.title).tag(mode)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                            .frame(width: 240)
+                            Spacer()
+                        }
+
+                        Toggle(isOn: $store.showStatusCues) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("显示状态小气泡")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                Text("睡觉时浮现轻柔 Zzz，抚摸呼噜时显示温暖微动效（静音时也能感知情绪）")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Palette.muted)
+                            }
+                        }
+                        .toggleStyle(.switch)
+                        .tint(Palette.leaf)
+                    }
+                }
+
+                preferenceCard(title: "声音与作息", subtitle: "轻柔的呼噜、招呼声与季节作息节律") {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Toggle(isOn: $store.soundEnabled) {
+                            Text("开启猫咪声音")
+                                .font(.system(size: 12.5, weight: .medium))
+                        }
+                        .toggleStyle(.switch)
+                        .tint(Palette.leaf)
+
+                        HStack(spacing: 14) {
+                            Text("声音音量")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .frame(width: 82, alignment: .leading)
+                            Slider(value: $store.soundVolume, in: 0.1...1.0)
+                                .tint(Palette.leaf)
+                                .disabled(!store.soundEnabled)
+                            Button("试听呼噜") {
+                                PetVoice.shared.play(.purr, volume: Float(store.soundVolume))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(!store.soundEnabled)
+                            Button("试听招呼") {
+                                PetVoice.shared.play(.trill, volume: Float(store.soundVolume))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(!store.soundEnabled)
+                        }
+
+                        HStack(spacing: 14) {
+                            Text("季节作息")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .frame(width: 82, alignment: .leading)
+                            Picker("季节作息", selection: $store.seasonSetting) {
+                                ForEach(SeasonSetting.allCases, id: \.self) { setting in
+                                    Text(setting.title).tag(setting)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                            .frame(width: 240)
+                            Text("冬天小猫会更爱蜷着多睡一会儿")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Palette.muted)
+                            Spacer()
+                        }
+                    }
+                }
+
+                preferenceCard(title: "窗口交互", subtitle: "保证工作时不误触、不挡字") {
+                    Toggle(isOn: $store.clickThrough) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("点击穿透桌面猫咪")
+                                .font(.system(size: 12.5, weight: .medium))
+                            Text("开启后鼠标可直接点击猫身下的文档和按钮；随时可在菜单栏爪印里关闭")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Palette.muted)
+                        }
+                    }
+                    .toggleStyle(.switch)
+                    .tint(Palette.leaf)
+                }
+            }
+            .padding(18)
+        }
+    }
+
+    private func preferenceCard<Content: View>(title: String, subtitle: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Palette.ink)
+                Text(subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Palette.muted)
+            }
+            content()
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.white.opacity(0.78), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Palette.line, lineWidth: 1))
     }
 }

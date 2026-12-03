@@ -60,7 +60,8 @@ struct DesktopOverlayView: View {
     let input: DesktopCatInput
     @State private var poses: [UUID: OverlayPose] = [:]
     @State private var pointer = PointerSession()
-    private let side: CGFloat = 180
+    @State private var hoveredCatID: UUID?
+    private var side: CGFloat { 180 * CGFloat(store.catScale) }
 
     private var cursorPoint: CGPoint? {
         let p = NSEvent.mouseLocation
@@ -68,28 +69,48 @@ struct DesktopOverlayView: View {
         return CGPoint(x: p.x - screenFrame.minX, y: screenFrame.maxY - p.y)
     }
 
+    private func showsNameTag(for catID: UUID) -> Bool {
+        switch store.nameTagMode {
+        case .always: true
+        case .hidden: false
+        case .hover: hoveredCatID == catID || pointer.held?.cat == catID
+        }
+    }
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20, paused: !store.overlayVisible)) { frame in
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !store.overlayVisible)) { frame in
             ZStack {
                 Color.clear
                 ForEach(store.cats) { cat in
                     if let pose = poses[cat.id] {
+                        let elapsed = max(0, frame.date.timeIntervalSince(pose.started))
+                        let showTag = showsNameTag(for: cat.id)
                         RiggedCatPhotoView(profile: cat, action: pose.action,
-                                           elapsed: max(0, frame.date.timeIntervalSince(pose.started)),
+                                           elapsed: elapsed,
                                            onVisibleFrame: {
                                                pointer.surfaces[cat.id]?.present($0, for: cat.photoURL)
                                            },
                                            onClipReady: { acknowledgeClip($0, cat: cat) })
                             .frame(width: side, height: side)
                             .scaleEffect(x: pose.facing, y: 1)
+                            .overlay(alignment: .top) {
+                                if store.showStatusCues {
+                                    CatStatusCueView(action: pose.action, elapsed: elapsed, date: frame.date)
+                                        .offset(y: -side * 0.04)
+                                }
+                            }
                             .overlay(alignment: .bottom) {
                                 Text(cat.name)
                                     .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(Palette.ink)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(.white.opacity(0.8), in: Capsule())
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2.5)
+                                    .background(.ultraThinMaterial, in: Capsule())
+                                    .overlay(Capsule().stroke(.white.opacity(0.65), lineWidth: 0.7))
+                                    .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
                                     .offset(y: 9)
+                                    .opacity(showTag ? 1 : 0)
+                                    .animation(.easeInOut(duration: 0.2), value: showTag)
                             }
                             .accessibilityElement(children: .ignore)
                             .accessibilityAddTraits(.isImage)
@@ -103,11 +124,26 @@ struct DesktopOverlayView: View {
         }
         .frame(width: screenFrame.width, height: screenFrame.height)
         .allowsHitTesting(false)
-        .onAppear { input.input = DesktopCatCommands(pick: pick, down: grab, move: carry, up: release, aside: sendAside) }
+        .onAppear {
+            input.input = DesktopCatCommands(
+                pick: pick,
+                down: grab,
+                move: carry,
+                up: release,
+                aside: sendAside,
+                context: contextInfo,
+                pet: petFromMenu,
+                toggleNap: toggleNapFromMenu,
+                toggleMode: { store.mode = store.mode == .companion ? .mischief : .companion },
+                openPanel: { store.onOpenControlPanel?() },
+                hideOverlay: { store.overlayVisible = false }
+            )
+        }
         .onDisappear { input.input = nil }
         .task(id: store.overlayVisible) {
             cancelEncounter(at: .now)
             pointer.reset()
+            hoveredCatID = nil
             guard store.overlayVisible else { return }
             seed()
             while !Task.isCancelled {
@@ -116,6 +152,7 @@ struct DesktopOverlayView: View {
             }
         }
         .onChange(of: store.cats) { _, _ in seed() }
+        .onChange(of: store.catScale) { _, _ in refreshContactOffsets() }
         .onChange(of: store.poseRequest?.id) { _, _ in preview() }
         .onChange(of: store.encounterRequest?.id) { _, _ in previewEncounter() }
         .onChange(of: store.mode) { _, mode in
@@ -128,6 +165,13 @@ struct DesktopOverlayView: View {
         }
     }
 
+    private func refreshContactOffsets() {
+        pointer.contactOffsets = Dictionary(uniqueKeysWithValues: store.cats.compactMap { cat in
+            pointer.surfaces[cat.id]?.cheekOffset(profile: cat, url: cat.photoURL, facingRight: true, side: side)
+                .map { (cat.id, $0) }
+        })
+    }
+
     private func seed() {
         let ids = Set(store.cats.map(\.id))
         poses = poses.filter { ids.contains($0.key) }
@@ -135,10 +179,7 @@ struct DesktopOverlayView: View {
         for cat in store.cats where pointer.surfaces[cat.id] == nil {
             pointer.surfaces[cat.id] = CatTouchSurface()
         }
-        pointer.contactOffsets = Dictionary(uniqueKeysWithValues: store.cats.compactMap { cat in
-            pointer.surfaces[cat.id]?.cheekOffset(profile: cat, url: cat.photoURL, facingRight: true, side: side)
-                .map { (cat.id, $0) }
-        })
+        refreshContactOffsets()
         for (i, cat) in store.cats.enumerated() where poses[cat.id] == nil {
             // Alternate two spots along each bottom edge before using the upper corners.
             let inset = side * (0.60 + 0.8 * CGFloat((i / 2) % 2))
@@ -147,8 +188,10 @@ struct DesktopOverlayView: View {
             let point = clamp(store.restingSpot(for: cat.id, display: displayID, size: screenFrame.size) ?? initial)
             pointer.beds[cat.id] = point
             let now = Date.now
-            poses[cat.id] = OverlayPose(origin: point, destination: point, action: .loaf, facing: 1,
-                                       started: now, travel: 0, ready: now.addingTimeInterval(15 + Double(i) * 4))
+            let initialAction: CatAction = i.isMultiple(of: 2) ? .watch : .loaf
+            poses[cat.id] = OverlayPose(origin: point, destination: point, action: initialAction, facing: i.isMultiple(of: 2) ? 1 : -1,
+                                       started: now, travel: 0, ready: now.addingTimeInterval(4.5 + Double(i) * 3.5))
+            store.recordLiveAction(initialAction, for: cat.id)
         }
     }
 
@@ -159,6 +202,7 @@ struct DesktopOverlayView: View {
         let cursor = blocked ? nil : cursorPoint
         pointer.stillness.observe(cursor, at: t)
         let hit = cursor.flatMap { p in store.cats.reversed().first { hitTest(cat: $0, at: p, time: now) } }
+        if hoveredCatID != hit?.id { hoveredCatID = hit?.id }
         if let hit, pointer.touching != hit.id {
             pointer.tracker = PettingTracker()
             pointer.touching = hit.id
@@ -170,8 +214,9 @@ struct DesktopOverlayView: View {
             cancelEncounter(involving: cat.id, at: now)
             pointer.playing = nil
             pointer.toy = ToyInvitation()
-            store.voice(for: action, from: pose.action)
-            begin(action, for: cat, at: now)
+            store.recordPet(for: cat.id)
+            store.voice(for: action, from: pose.action, catID: cat.id)
+            begin(action, for: cat, at: now, lookingAt: cursor)
         }
         if hit == nil && !pointer.tracker.retainsContact { pointer.touching = nil }
 
@@ -213,11 +258,23 @@ struct DesktopOverlayView: View {
             let origin = pose.position(at: now)
             let available = cursor.map { pointer.visits.available(at: t, stableFor: pointer.stillness.seconds,
                                                       distance: origin.distance(to: $0)) } ?? false
+            // Add lively spontaneous variety: lazy stretches, occasional sunny belly-rolls,
+            // and free roaming so cats don't feel stuck in a rigid loop.
+            let surprise = Double.random(in: 0..<1)
+            if pose.action == .loaf && surprise < 0.16 {
+                begin(.wakeStretch, for: cat, at: now)
+                continue
+            }
+            if (pose.action == .loaf || pose.action == .watch) && surprise > 0.88 && cat.personality.clingy > 0.35 {
+                begin(.bellyUp, for: cat, at: now)
+                continue
+            }
             let action = BehaviorEngine.ambient(personality: cat.personality, mode: store.mode,
                 winter: winter(at: now),
                 visitAvailable: available && !pointer.toy.hasAttention,
                 roll: Double.random(in: 0..<1))
-            if action == .nap || action == .loaf, let home = pointer.beds[cat.id], home.distance(to: origin) > 24 {
+            if (action == .nap || action == .loaf), let home = pointer.beds[cat.id],
+               home.distance(to: origin) > 24, Double.random(in: 0..<1) < 0.35 {
                 begin(.wander, for: cat, at: now, target: home, next: action)
             } else if action == .approach, let cursor {
                 if !startVisit(for: cat, cursor: cursor, at: now) { begin(.watch, for: cat, at: now) }
@@ -376,9 +433,46 @@ struct DesktopOverlayView: View {
         } else if cat.rigBlueprint != nil, let response = pointer.taps[id, default: CatTapResponder()]
                     .tap(at: ProcessInfo.processInfo.systemUptime, action: pose.action, personality: cat.personality,
                          roll: .random(in: 0..<1)) {
-            store.voice(for: response, from: pose.action)
+            store.recordPet(for: cat.id)
+            store.voice(for: response, from: pose.action, catID: cat.id)
             begin(response, for: cat, at: now)
         }
+    }
+
+    private func contextInfo(_ id: UUID) -> DesktopCatContext? {
+        guard let cat = store.cats.first(where: { $0.id == id }), let pose = poses[id] else { return nil }
+        return DesktopCatContext(
+            name: cat.name,
+            statusTitle: pose.action.title,
+            isSleeping: pose.action == .nap || pose.action == .sleepMurmur,
+            isMischief: store.mode == .mischief
+        )
+    }
+
+    private func petFromMenu(_ id: UUID) {
+        guard let cat = store.cats.first(where: { $0.id == id }), let pose = poses[id] else { return }
+        let now = Date.now
+        cancelEncounter(involving: id, at: now)
+        let response: CatAction
+        switch pose.action {
+        case .nap, .sleepMurmur: response = .sleepMurmur
+        case .loaf, .loafNuzzle: response = .loafNuzzle
+        case .bellyUp, .bellyNuzzle: response = .bellyNuzzle
+        default: response = .petRub
+        }
+        store.recordPet(for: id)
+        store.voice(for: response, from: pose.action, catID: id)
+        begin(response, for: cat, at: now)
+    }
+
+    private func toggleNapFromMenu(_ id: UUID) {
+        guard let cat = store.cats.first(where: { $0.id == id }), let pose = poses[id] else { return }
+        let now = Date.now
+        cancelEncounter(involving: id, at: now)
+        let sleeping = pose.action == .nap || pose.action == .sleepMurmur
+        let next: CatAction = sleeping ? .wakeStretch : .nap
+        store.voice(for: next, from: pose.action, catID: id)
+        begin(next, for: cat, at: now)
     }
 
     private func remember(_ point: CGPoint, for id: UUID, at now: Date) {
@@ -502,8 +596,7 @@ struct DesktopOverlayView: View {
         let origin = previous.position(at: now)
         let dest = clamp(target ?? origin)
         let dx = (lookingAt?.x ?? dest.x) - origin.x
-        let sourceFacesLeft = (cat.rigBlueprint?.joints[.nose]?.x ?? 0.7) < (cat.rigBlueprint?.joints[.tailBottom]?.x ?? 0.3)
-        let facing: CGFloat = abs(dx) < 6 ? previous.facing : ((dx < 0) == sourceFacesLeft ? 1 : -1)
+        let facing: CGFloat = abs(dx) < 6 ? previous.facing : (dx < 0 ? -1 : 1)
         let distance = dest.distance(to: origin)
         let travel = distance < 1 ? 0 : (movementTime ?? travelDuration(distance, for: action))
         let duration = hold ?? (travel > 0 ? travel : BehaviorEngine.hold(action, personality: cat.personality,
@@ -517,6 +610,10 @@ struct DesktopOverlayView: View {
                                    napEnd: action == .sleepMurmur ? (previous.action == .nap ? previous.ready : previous.napEnd) : nil,
                                    bellyEnd: action == .bellyNuzzle ? (previous.action == .bellyUp ? previous.ready : previous.bellyEnd) : nil,
                                    waitingForClip: waiting, fromEncounter: encounter)
+        store.recordLiveAction(action, for: cat.id)
+        if action == .greetSniff || action == .greetRub || action == .wakeStretch {
+            store.voice(for: action, from: previous.action, catID: cat.id)
+        }
         if !encounter && pointer.encounters.activeKind == nil { store.latestEvent = cat.name + action.title + "。" }
     }
 
@@ -578,4 +675,65 @@ private extension CatAction {
     }
 
     var isAvailableForPlay: Bool { [.watch, .loaf, .wander, .groom].contains(self) }
+}
+
+private struct CatStatusCueView: View {
+    let action: CatAction
+    let elapsed: TimeInterval
+    let date: Date
+
+    var body: some View {
+        switch action {
+        case .nap:
+            let cycle = (date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3.6)) / 3.6
+            let fade = sin(.pi * cycle)
+            HStack(spacing: 2) {
+                Text("z")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .offset(y: -cycle * 8)
+                Text("z")
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .offset(y: -cycle * 13 - 2)
+            }
+            .foregroundStyle(Palette.ink.opacity(0.45 * fade))
+            .shadow(color: .white.opacity(0.8), radius: 2)
+        case .petRub, .loafNuzzle, .bellyUp, .bellyNuzzle, .greetRub:
+            let p = min(1, elapsed / 2.2)
+            let fade = sin(.pi * min(1, p))
+            HStack(spacing: 4) {
+                Image(systemName: "heart.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Palette.terracotta.opacity(0.85 * fade))
+                    .offset(y: -p * 14)
+                Text("呼噜~")
+                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                    .foregroundStyle(Palette.ink.opacity(0.72 * fade))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .opacity(fade)
+                    .offset(y: -p * 10)
+            }
+        case .sleepMurmur:
+            let p = min(1, elapsed / 2.0)
+            let fade = sin(.pi * p)
+            Text("♪ 嗯~")
+                .font(.system(size: 10, weight: .medium, design: .rounded))
+                .foregroundStyle(Palette.ink.opacity(0.75 * fade))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(.ultraThinMaterial, in: Capsule())
+                .opacity(fade)
+                .offset(y: -p * 10)
+        case .startle:
+            let p = min(1, elapsed / 0.7)
+            Text("!")
+                .font(.system(size: 15, weight: .heavy, design: .rounded))
+                .foregroundStyle(Palette.terracotta)
+                .opacity(max(0, 1 - p))
+                .offset(y: -p * 12)
+        default:
+            EmptyView()
+        }
+    }
 }

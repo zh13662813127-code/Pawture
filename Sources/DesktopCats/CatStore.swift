@@ -18,6 +18,12 @@ struct EncounterRequest {
     let partner: UUID
 }
 
+struct ActivityEntry: Identifiable, Equatable {
+    let id = UUID()
+    let date: Date
+    let message: String
+}
+
 @MainActor
 final class CatStore: ObservableObject {
     @Published var cats: [CatProfile]
@@ -35,14 +41,43 @@ final class CatStore: ObservableObject {
             if !soundEnabled { PetVoice.shared.stop() }
         }
     }
+    @Published var soundVolume: Double {
+        didSet { UserDefaults.standard.set(soundVolume, forKey: "petSoundVolume") }
+    }
+    @Published var catScale: Double {
+        didSet { UserDefaults.standard.set(catScale, forKey: "desktopCatScale") }
+    }
+    @Published var nameTagMode: NameTagMode {
+        didSet { UserDefaults.standard.set(nameTagMode.rawValue, forKey: "desktopCatNameTagMode") }
+    }
+    @Published var showStatusCues: Bool {
+        didSet { UserDefaults.standard.set(showStatusCues, forKey: "desktopCatStatusCues") }
+    }
     @Published var poseRequest: PoseRequest?
     @Published var encounterRequest: EncounterRequest?
-    @Published var latestEvent = "咪咪和宝宝正在看看这里。"
+    @Published var liveActions: [UUID: CatAction] = [:]
+    @Published var petCounts: [UUID: Int] = [:]
+    @Published var activityLog: [ActivityEntry] = []
+    @Published var latestEvent = "咪咪和宝宝正在桌边歇着。" {
+        didSet {
+            guard latestEvent != oldValue, !latestEvent.isEmpty else { return }
+            activityLog.insert(ActivityEntry(date: .now, message: latestEvent), at: 0)
+            if activityLog.count > 12 { activityLog.removeLast(activityLog.count - 12) }
+        }
+    }
+
+    var onOpenControlPanel: (() -> Void)?
 
     private let profilesURL: URL
 
     init() {
         soundEnabled = UserDefaults.standard.object(forKey: "petSounds") as? Bool ?? true
+        soundVolume = UserDefaults.standard.object(forKey: "petSoundVolume") as? Double ?? 0.75
+        let savedScale = UserDefaults.standard.object(forKey: "desktopCatScale") as? Double ?? 1.0
+        catScale = min(max(savedScale, 0.65), 1.5)
+        nameTagMode = UserDefaults.standard.string(forKey: "desktopCatNameTagMode")
+            .flatMap(NameTagMode.init(rawValue:)) ?? .hover
+        showStatusCues = UserDefaults.standard.object(forKey: "desktopCatStatusCues") as? Bool ?? true
         seasonSetting = UserDefaults.standard.string(forKey: "seasonSetting")
             .flatMap(SeasonSetting.init(rawValue:)) ?? .northern
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -56,6 +91,11 @@ final class CatStore: ObservableObject {
         } else {
             cats = CatProfile.sampleCats
         }
+
+        for cat in cats {
+            petCounts[cat.id] = UserDefaults.standard.integer(forKey: "catPetCount.\(cat.id.uuidString)")
+        }
+        activityLog = [ActivityEntry(date: .now, message: latestEvent)]
 
         Task { await prepareMissingRigBlueprints() }
     }
@@ -71,6 +111,28 @@ final class CatStore: ObservableObject {
         cats.append(profile)
         persist()
         return profile.id
+    }
+
+    func removeCat(_ id: UUID) {
+        guard cats.count > 1, let index = cats.firstIndex(where: { $0.id == id }) else { return }
+        let removed = cats.remove(at: index)
+        liveActions[id] = nil
+        petCounts[id] = nil
+        UserDefaults.standard.removeObject(forKey: "catPetCount.\(id.uuidString)")
+        persist()
+        latestEvent = "已把\(removed.name)从桌面请回相册。"
+    }
+
+    func recordLiveAction(_ action: CatAction, for id: UUID) {
+        if liveActions[id] != action {
+            liveActions[id] = action
+        }
+    }
+
+    func recordPet(for id: UUID) {
+        let next = (petCounts[id] ?? 0) + 1
+        petCounts[id] = next
+        UserDefaults.standard.set(next, forKey: "catPetCount.\(id.uuidString)")
     }
 
     private func prepareMissingRigBlueprints() async {
@@ -110,11 +172,24 @@ final class CatStore: ObservableObject {
                                   forKey: "catBed.\(display).\(id.uuidString)")
     }
 
-    func voice(for action: CatAction, from previous: CatAction) {
+    func voice(for action: CatAction, from previous: CatAction, catID: UUID? = nil) {
         guard soundEnabled else { return }
+        let pitch: Double
+        if let catID {
+            let byte = catID.uuid.0
+            pitch = 0.92 + (Double(byte) / 255.0) * 0.18
+        } else {
+            pitch = 1.0
+        }
+        let vol = Float(soundVolume)
         switch action {
-        case .sleepMurmur: PetVoice.shared.play(previous == .nap ? .murmur : .purr)
-        case .petRub, .bellyUp, .loafNuzzle, .bellyNuzzle: PetVoice.shared.play(.purr)
+        case .sleepMurmur: PetVoice.shared.play(previous == .nap ? .murmur : .purr, volume: vol, pitchFactor: pitch)
+        case .petRub, .bellyUp, .loafNuzzle, .bellyNuzzle: PetVoice.shared.play(.purr, volume: vol, pitchFactor: pitch)
+        case .greetSniff, .greetRub, .approach: PetVoice.shared.play(.trill, volume: vol * 0.85, pitchFactor: pitch)
+        case .wakeStretch:
+            if Double.random(in: 0..<1) < 0.35 {
+                PetVoice.shared.play(.meow, volume: vol * 0.72, pitchFactor: pitch)
+            }
         default: break
         }
     }

@@ -46,12 +46,24 @@ private struct MenuBarCommands: View {
         Toggle("显示桌面猫咪", isOn: $store.overlayVisible)
         Toggle("点击穿透桌面猫咪", isOn: $store.clickThrough)
         Toggle("猫咪声音", isOn: $store.soundEnabled)
+        Toggle("状态小气泡", isOn: $store.showStatusCues)
         if NSScreen.screens.count > 1 {
             Button("把猫咪叫到这块屏幕") { DesktopOverlayController.shared.bringToPointerScreen() }
         }
+        Divider()
         Picker("互动模式", selection: $store.mode) {
             ForEach(CompanionMode.allCases) { mode in
                 Text(mode.title).tag(mode)
+            }
+        }
+        Picker("桌面大小", selection: $store.catScale) {
+            Text("小号（80%）").tag(0.8)
+            Text("标准（100%）").tag(1.0)
+            Text("大号（125%）").tag(1.25)
+        }
+        Picker("名字标签", selection: $store.nameTagMode) {
+            ForEach(NameTagMode.allCases) { tagMode in
+                Text(tagMode.title).tag(tagMode)
             }
         }
         Divider()
@@ -61,6 +73,12 @@ private struct MenuBarCommands: View {
         }
         Button("退出爪影") {
             NSApplication.shared.terminate(nil)
+        }
+        .onAppear {
+            store.onOpenControlPanel = {
+                openWindow(id: "main")
+                NSApplication.shared.activate(ignoringOtherApps: true)
+            }
         }
     }
 }
