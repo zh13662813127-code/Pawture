@@ -3,7 +3,7 @@ import AVFoundation
 @MainActor
 final class PetVoice {
     enum Cue: Hashable {
-        case murmur, purr, trill, meow
+        case murmur, purr, trill, meow, yowl, hiss
     }
 
     private struct CacheKey: Hashable {
@@ -13,24 +13,68 @@ final class PetVoice {
 
     static let shared = PetVoice()
     private var sounds: [CacheKey: Data] = [:]
+    private var lastPicked: [Cue: String] = [:]
     private var player: AVAudioPlayer?
+    private var secondaryPlayer: AVAudioPlayer?
 
-    func play(_ cue: Cue, volume: Float = 0.75, pitchFactor: Double = 1.0) {
-        guard volume > 0.01, player?.isPlaying != true else { return }
-        let clampedPitch = min(max(pitchFactor, 0.88), 1.14)
-        let step = Int((clampedPitch * 20).rounded())
-        let key = CacheKey(cue: cue, pitchStep: step)
-        let sound = sounds[key] ?? Self.waveform(cue, pitchFactor: Double(step) / 20.0)
-        sounds[key] = sound
-        guard let next = try? AVAudioPlayer(data: sound, fileTypeHint: AVFileType.wav.rawValue) else { return }
+    private static let resourcePools: [Cue: [String]] = [
+        .meow: ["sound-meow-1", "sound-meow-2", "sound-meow-3"],
+        .trill: ["sound-meow-1", "sound-meow-2"],
+        .murmur: ["sound-purr-1", "sound-meow-2"],
+        .purr: ["sound-purr-1", "sound-purr-2"],
+        .yowl: ["sound-yowl-1", "sound-yowl-2", "sound-meow-3"],
+        .hiss: ["sound-hiss-1"]
+    ]
+
+    func play(_ cue: Cue, volume: Float = 0.75, pitchFactor: Double = 1.0, allowOverlap: Bool = false) {
+        guard volume > 0.01 else { return }
+        if !allowOverlap && player?.isPlaying == true { return }
+        let clampedPitch = min(max(pitchFactor, 0.85), 1.18)
+
+        // Prefer real bundled cat recordings with non-repeating random selection + per-cat pitch rate.
+        let next: AVAudioPlayer
+        if let url = pickBundledClip(for: cue), let audio = try? AVAudioPlayer(contentsOf: url) {
+            audio.enableRate = true
+            let jitter = Double.random(in: 0.96...1.04)
+            let baseRate: Double = cue == .trill ? 1.14 : (cue == .murmur ? 0.92 : 1.0)
+            audio.rate = Float(min(max(clampedPitch * baseRate * jitter, 0.78), 1.32))
+            next = audio
+        } else {
+            let step = Int((clampedPitch * 20).rounded())
+            let key = CacheKey(cue: cue, pitchStep: step)
+            let sound = sounds[key] ?? Self.waveform(cue, pitchFactor: Double(step) / 20.0)
+            sounds[key] = sound
+            guard let fallback = try? AVAudioPlayer(data: sound, fileTypeHint: AVFileType.wav.rawValue) else { return }
+            next = fallback
+        }
+
         next.volume = min(max(volume, 0), 1)
         guard next.play() else { return }
-        player = next
+        if player?.isPlaying == true && allowOverlap {
+            secondaryPlayer = next
+        } else {
+            player = next
+        }
+    }
+
+    private func pickBundledClip(for cue: Cue) -> URL? {
+        guard let names = Self.resourcePools[cue], !names.isEmpty else { return nil }
+        let available = names.compactMap { name -> (String, URL)? in
+            Bundle.catPhotos.url(forResource: name, withExtension: "m4a").map { (name, $0) }
+        }
+        guard !available.isEmpty else { return nil }
+        let last = lastPicked[cue]
+        let filtered = available.count > 1 ? available.filter { $0.0 != last } : available
+        guard let chosen = filtered.randomElement() ?? available.first else { return nil }
+        lastPicked[cue] = chosen.0
+        return chosen.1
     }
 
     func stop() {
         player?.stop()
+        secondaryPlayer?.stop()
         player = nil
+        secondaryPlayer = nil
     }
 
     static func waveform(_ cue: Cue, pitchFactor: Double = 1.0) -> Data {
@@ -41,19 +85,23 @@ final class PetVoice {
         case .murmur: duration = 0.46
         case .trill: duration = 0.42
         case .meow: duration = 0.56
+        case .yowl: duration = 1.15
+        case .hiss: duration = 0.34
         }
         let frames = Int(Double(rate) * duration)
         let tau = 2 * Double.pi
         var samples = [Int16]()
         samples.reserveCapacity(frames)
-        var phase = 0.0, air = 0.0
+        var phase = 0.0, air = 0.0, highAir = 0.0
         var seed: UInt32 = 0x43b1
         for frame in 0..<frames {
             let t = Double(frame) / Double(rate)
             let u = t / duration
             let remaining = Double(frames - 1 - frame) / Double(rate)
             seed = seed &* 1_664_525 &+ 1_013_904_223
-            air += 0.15 * (Double(seed) / Double(UInt32.max) * 2 - 1 - air)
+            let white = Double(seed) / Double(UInt32.max) * 2 - 1
+            air += 0.15 * (white - air)
+            highAir = white - air
             let voice: Double, attack: Double, release: Double
             switch cue {
             case .murmur:
@@ -89,6 +137,27 @@ final class PetVoice {
                 let formant = 0.52 * sin(phase) + 0.29 * sin(2 * phase) + 0.13 * sin(3 * phase) + 0.05 * sin(4 * phase)
                 voice = 0.17 * (formant + 0.04 * air) * (0.35 + 0.65 * contour)
                 attack = 0.06; release = 0.16
+            case .yowl:
+                // Classic dramatic "laowu~ / aowu~" cat squabble yowl!
+                // Rises from low chesty growl -> open nasal peak -> rolling descending "wuuu~".
+                let peak = sin(.pi * pow(u, 0.68))
+                let wobble = 14.0 * sin(tau * 6.5 * t) * (0.4 + 0.6 * u)
+                let pitch = (235 + 315 * peak - 55 * u + wobble) * pitchFactor
+                phase += tau * pitch / Double(rate)
+                // Vowel transition: "ao" (richer upper harmonics) -> "wu" (warmer fundamental).
+                let openness = max(0, sin(.pi * min(1, u * 1.15)))
+                let h1 = 0.44 * sin(phase)
+                let h2 = (0.28 + 0.12 * openness) * sin(2 * phase)
+                let h3 = (0.12 + 0.14 * openness) * sin(3 * phase)
+                let h4 = 0.08 * openness * sin(4 * phase)
+                let growl = 0.84 + 0.16 * sin(tau * 34 * t)
+                voice = 0.22 * growl * (h1 + h2 + h3 + h4 + 0.05 * air) * (0.45 + 0.55 * peak)
+                attack = 0.09; release = 0.22
+            case .hiss:
+                // Short, crisp breathy cat hiss ("哈!").
+                let burst = exp(-4.8 * u)
+                voice = 0.19 * burst * (0.72 * highAir + 0.28 * air)
+                attack = 0.018; release = 0.11
             }
             let edge = min(1, t / attack, remaining / release)
             let gain = edge * edge * (3 - 2 * edge)

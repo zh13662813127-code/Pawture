@@ -56,6 +56,13 @@ private struct MenuBarCommands: View {
                 Text(mode.title).tag(mode)
             }
         }
+        if store.mode == .mischief {
+            Menu("捣乱玩法") {
+                Toggle("挡住视线趴下", isOn: $store.allowScreenBlock)
+                Toggle("一爪拍偏鼠标", isOn: $store.allowMouseSwat)
+                Toggle("踩键盘乱打字", isOn: $store.allowKeyboardWalk)
+            }
+        }
         Picker("桌面大小", selection: $store.catScale) {
             Text("小号（80%）").tag(0.8)
             Text("标准（100%）").tag(1.0)

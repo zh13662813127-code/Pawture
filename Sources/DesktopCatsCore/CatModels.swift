@@ -196,6 +196,8 @@ public enum CatAction: String, CaseIterable, Identifiable, Sendable {
     case wakeStretch
     case loafNuzzle
     case bellyNuzzle
+    case puffYowl
+    case callOut
 
     public var id: String { rawValue }
 
@@ -221,6 +223,8 @@ public enum CatAction: String, CaseIterable, Identifiable, Sendable {
         case .wakeStretch: "睡醒伸了个懒腰"
         case .loafNuzzle: "趴着把脸靠了过来"
         case .bellyNuzzle: "仰着轻轻蜷了蜷爪"
+        case .puffYowl: "炸毛老吴老吴地叫"
+        case .callOut: "喵喵叫唤"
         }
     }
 }

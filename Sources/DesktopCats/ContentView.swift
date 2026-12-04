@@ -440,7 +440,7 @@ private struct CatActionCard: View {
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(Palette.muted)
                     HStack(spacing: 6) {
-                        ForEach([CatAction.wander, .loaf, .nap, .wakeStretch, .petRub, .bellyUp]) { pose in
+                        ForEach([CatAction.wander, .loaf, .nap, .wakeStretch, .petRub, .bellyUp, .puffYowl]) { pose in
                             Button {
                                 store.preview(pose, for: cat)
                             } label: {
@@ -534,6 +534,7 @@ private struct CatActionCard: View {
         case .wakeStretch: "睡醒"
         case .petRub: "蹭手"
         case .bellyUp: "翻肚皮"
+        case .puffYowl: "炸毛"
         default: "走路"
         }
     }
@@ -893,6 +894,12 @@ private struct PreferencesView: View {
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                             .disabled(!store.soundEnabled)
+                            Button("试听老吴叫") {
+                                PetVoice.shared.play(.yowl, volume: Float(store.soundVolume), allowOverlap: true)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(!store.soundEnabled)
                         }
 
                         HStack(spacing: 14) {
@@ -911,6 +918,61 @@ private struct PreferencesView: View {
                                 .font(.system(size: 11))
                                 .foregroundStyle(Palette.muted)
                             Spacer()
+                        }
+                    }
+                }
+
+                preferenceCard(title: "捣乱模式 · 干扰干活", subtitle: "仅在顶部切到「捣乱」模式时生效；工作赶稿时切回「陪伴」立刻恢复安静") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Toggle(isOn: $store.allowScreenBlock) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("挡住你正在看的内容")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                Text("鼠标停在阅读区一会儿，小猫会偏偏走过来趴在你正看的地方（按住猫身可抱走）")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Palette.muted)
+                            }
+                        }
+                        .toggleStyle(.switch)
+                        .tint(Palette.terracotta)
+
+                        Toggle(isOn: $store.allowMouseSwat) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("一爪拍偏你的鼠标光标")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                Text("小猫扑逗猫棒或埋伏突袭时，会把系统光标轻轻拍偏一小段（绝不锁死鼠标）")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Palette.muted)
+                            }
+                        }
+                        .toggleStyle(.switch)
+                        .tint(Palette.terracotta)
+
+                        HStack(alignment: .top, spacing: 12) {
+                            Toggle(isOn: $store.allowKeyboardWalk) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("踩键盘乱打字（需辅助功能权限）")
+                                        .font(.system(size: 12.5, weight: .medium))
+                                    Text("偶尔走过时随机敲出 4 个无害小写字母（绝不按回车、删除或快捷键）")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Palette.muted)
+                                }
+                            }
+                            .toggleStyle(.switch)
+                            .tint(Palette.terracotta)
+
+                            Spacer()
+                            if DesktopMischiefController.shared.isAccessibilityTrusted {
+                                Label("已授权", systemImage: "checkmark.circle.fill")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(Palette.leaf)
+                            } else {
+                                Button("去授权辅助功能") {
+                                    DesktopMischiefController.shared.requestAccessibilityPrompt()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
                         }
                     }
                 }

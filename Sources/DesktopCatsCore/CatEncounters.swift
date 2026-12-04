@@ -2,12 +2,14 @@ import CoreGraphics
 import Foundation
 
 public enum EncounterKind: String, CaseIterable, Identifiable, Sendable {
-    case greeting, sharedNap, chase
+    case greeting, sharedNap, chat, squabble, chase
     public var id: Self { self }
     public var title: String {
         switch self {
         case .greeting: "碰鼻蹭脸"
         case .sharedNap: "挨着打盹"
+        case .chat: "互相老吴叫"
+        case .squabble: "炸毛吵架"
         case .chase: "轮流追跑"
         }
     }
@@ -124,10 +126,23 @@ public struct CatEncounters {
         guard let (a,b,_) = best else { return [] }
         let p = a.profile.personality, q = b.profile.personality
         guard roll() < 0.56 + 0.22 * p.curious + 0.16 * p.clingy - 0.10 * p.independent else { return [] }
-        let nap = 0.11 + 0.40 * (p.sleepy + q.sleepy) / 2
-        let chase = mode == .mischief ? 0.06 + 0.28 * min(p.playful, q.playful) : 0
+        let nap = 0.10 + 0.30 * (p.sleepy + q.sleepy) / 2
+        let squabble = 0.16 + 0.16 * max(p.playful, q.playful)
+        let chat = 0.20 + 0.10 * max(p.curious, q.curious)
+        let chase = mode == .mischief ? 0.10 + 0.22 * min(p.playful, q.playful) : 0
         let draw = roll()
-        let kind: EncounterKind = b.action == .nap || draw < nap ? .sharedNap : (draw < nap + chase ? .chase : .greeting)
+        let kind: EncounterKind
+        if b.action == .nap || draw < nap {
+            kind = .sharedNap
+        } else if draw < nap + squabble {
+            kind = .squabble
+        } else if draw < nap + squabble + chat {
+            kind = .chat
+        } else if draw < nap + squabble + chat + chase {
+            kind = .chase
+        } else {
+            kind = .greeting
+        }
         let declined = b.awake && roll() < 0.06 + 0.34 * q.independent + 0.10 * q.sleepy - 0.06 * q.clingy
         if declined, kind == .sharedNap { return [] }
         return start(kind, a: a, b: b, bounds: bounds, time: time, declined: declined)
@@ -176,12 +191,33 @@ public struct CatEncounters {
             var arrivals = [cue(id, .approach, travel, bed, anchor)]
             if b.action != .nap { arrivals.append(cue(peer, .loaf, travel, nil, bed)) }
             beats.append(Beat(seconds:travel,cues:arrivals))
-            var settling = [cue(id, .loaf, 1.8, nil, anchor)]
-            // An awake partner settles first; an existing sleeper is never
-            // assigned a new pose or sleep deadline.
+            var settling = [cue(id, .loafNuzzle, 1.8, nil, anchor)]
+            // An awake partner responds warmly before curling up together; an existing
+            // sleeper is never assigned a new pose or sleep deadline.
             if b.action != .nap { settling.append(cue(peer, .nap, 0)) }
             beats.append(Beat(seconds:1.8,cues:settling))
             step(0, cue(id, .nap, 0))
+        } else if kind == .chat {
+            // Two cats turn to face each other across the desktop and call back and forth!
+            step(1.5, cue(id, .callOut, 1.5, nil, b.position), cue(peer, .watch, 1.5, nil, a.position))
+            step(1.5, cue(id, .watch, 1.5, nil, b.position), cue(peer, .callOut, 1.5, nil, a.position))
+            step(1.3, cue(id, .callOut, 1.3, nil, b.position), cue(peer, .callOut, 1.3, nil, a.position))
+            step(0, cue(id, .watch, 0), cue(peer, .loaf, 0))
+        } else if kind == .squabble {
+            // Dynamic puffed-up standoff: both react together instead of taking stiff turns!
+            let side = a.position.x <= b.position.x ? 1.0 : -1.0
+            let standoff = min(158.0, max(122.0, bounds.width * 0.20))
+            let midX = min(bounds.maxX - standoff / 2, max(bounds.minX + standoff / 2, (a.position.x + b.position.x) / 2))
+            let midY = min(bounds.maxY, max(bounds.minY, (a.position.y + b.position.y) / 2))
+            let first = clipped(CGPoint(x: midX - side * standoff / 2, y: midY))
+            let second = clipped(CGPoint(x: midX + side * standoff / 2, y: midY))
+            let travel = max(movement(a.position, first, speed: 195), movement(b.position, second, speed: 195))
+            step(travel, cue(id, .approach, travel, first, second), cue(peer, .approach, travel, second, first))
+            step(1.55, cue(id, .puffYowl, 1.55, nil, second), cue(peer, .puffYowl, 1.55, nil, first))
+            step(1.15, cue(id, .startle, 1.15, nil, second), cue(peer, .puffYowl, 1.15, nil, first))
+            let retreat = clipped(CGPoint(x: second.x + side * 95, y: second.y))
+            step(1.3, cue(id, .watch, 1.3, nil, retreat), cue(peer, .wander, 1.3, retreat))
+            step(0, cue(id, .watch, 0), cue(peer, .loaf, 0))
         } else {
             guard var (first, second) = meet(a,b,in:bounds) else { return [] }
             let horizontal = !sameEdge(first, second, in:bounds) ||
@@ -192,7 +228,7 @@ public struct CatEncounters {
             if kind == .chase {
                 let r = horizontal ? bounds.minX...bounds.maxX : bounds.minY...bounds.maxY
                 let x = horizontal ? first.x : first.y, y = horizontal ? second.x : second.y
-                let offset = min((r.upperBound - r.lowerBound - abs(x-y))/2, 140)
+                let offset = min((r.upperBound - r.lowerBound - abs(x-y))/2, 280)
                 guard offset >= 102 else { return [] }
                 let low = r.lowerBound + offset, high = r.upperBound - offset
                 let delta = max(0,low-min(x,y)) + min(0,high-max(x,y))
@@ -209,10 +245,12 @@ public struct CatEncounters {
                 step(0, cue(id,.loaf,0), cue(peer,.watch,0))
             } else if kind == .greeting {
                 let toward = second.x >= first.x ? 1.0 : -1.0
-                let cheek = clipped(CGPoint(x:first.x + toward*7,y:first.y+3))
-                step(1.45, cue(id,.greetRub,1.45,cheek,second), cue(peer,.greetSniff,1.45,nil,cheek))
-                step(1.45, cue(id,.watch,1.45,nil,second), cue(peer,.greetRub,1.45,nil,cheek))
-                step(0, cue(id,.loaf,0), cue(peer,.watch,0))
+                let cheek = clipped(CGPoint(x:first.x + toward*12,y:first.y+2))
+                let partnerCheek = clipped(CGPoint(x:second.x - toward*8,y:second.y+2))
+                step(1.45, cue(id,.greetRub,1.45,cheek,second), cue(peer,.greetSniff,1.45,partnerCheek,cheek))
+                // Both cats nuzzle together simultaneously instead of freezing in turns!
+                step(1.65, cue(id,.petRub,1.65,nil,partnerCheek), cue(peer,.greetRub,1.65,nil,cheek))
+                step(0, cue(id,.loaf,0), cue(peer,.loaf,0))
             } else {
                 // The first cat darts away. Only after it has a head start does
                 // its partner follow; then the front cat stops and roles reverse.
@@ -222,14 +260,17 @@ public struct CatEncounters {
                 func shifted(_ p: CGPoint, _ amount: Double) -> CGPoint {
                     clipped(CGPoint(x:p.x + axis.x*amount, y:p.y + axis.y*amount))
                 }
-                let lead = shifted(first,dir*140), follow = shifted(lead,-dir*88)
-                let back = shifted(second,-dir*140), behind = shifted(back,dir*88)
-                step(0.36,cue(id,.zoom,0.36,lead),cue(peer,.watch,0.36,nil,lead))
-                step(0.66,cue(id,.watch,0.66,nil,second),cue(peer,.playTogether,0.66,follow,lead))
-                step(0.48,cue(peer,.watch,0.48,nil,lead),cue(id,.watch,0.48,nil,follow))
-                step(0.36,cue(peer,.zoom,0.36,back),cue(id,.watch,0.36,nil,back))
-                step(0.66,cue(peer,.watch,0.66,nil,follow),cue(id,.playTogether,0.66,behind,back))
-                step(0,cue(id,.loaf,0),cue(peer,.loaf,0))
+                let span = horizontal
+                    ? min(280.0, max(140.0, (bounds.width - abs(first.x - second.x)) * 0.42))
+                    : min(220.0, max(140.0, (bounds.height - abs(first.y - second.y)) * 0.42))
+                let lead = shifted(first, dir * span), follow = shifted(lead, -dir * 104)
+                let back = shifted(second, -dir * span), behind = shifted(back, dir * 104)
+                step(0.68, cue(id, .zoom, 0.68, lead), cue(peer, .startle, 0.68, nil, lead))
+                step(0.92, cue(id, .watch, 0.92, nil, second), cue(peer, .playTogether, 0.92, follow, lead))
+                step(0.45, cue(peer, .watch, 0.45, nil, lead), cue(id, .watch, 0.45, nil, follow))
+                step(0.68, cue(peer, .zoom, 0.68, back), cue(id, .startle, 0.68, nil, back))
+                step(0.92, cue(peer, .watch, 0.92, nil, follow), cue(id, .playTogether, 0.92, behind, back))
+                step(0, cue(id, .loaf, 0), cue(peer, .loaf, 0))
             }
         }
         scene = Encounter(kind:kind,ids:[id,peer],beats:beats,due:time + beats[0].seconds,started:time)

@@ -53,6 +53,15 @@ final class CatStore: ObservableObject {
     @Published var showStatusCues: Bool {
         didSet { UserDefaults.standard.set(showStatusCues, forKey: "desktopCatStatusCues") }
     }
+    @Published var allowScreenBlock: Bool {
+        didSet { UserDefaults.standard.set(allowScreenBlock, forKey: "mischiefScreenBlock") }
+    }
+    @Published var allowMouseSwat: Bool {
+        didSet { UserDefaults.standard.set(allowMouseSwat, forKey: "mischiefMouseSwat") }
+    }
+    @Published var allowKeyboardWalk: Bool {
+        didSet { UserDefaults.standard.set(allowKeyboardWalk, forKey: "mischiefKeyboardWalk") }
+    }
     @Published var poseRequest: PoseRequest?
     @Published var encounterRequest: EncounterRequest?
     @Published var liveActions: [UUID: CatAction] = [:]
@@ -67,6 +76,7 @@ final class CatStore: ObservableObject {
     }
 
     var onOpenControlPanel: (() -> Void)?
+    var livePositions: [UUID: CGPoint] = [:]
 
     private let profilesURL: URL
 
@@ -78,6 +88,9 @@ final class CatStore: ObservableObject {
         nameTagMode = UserDefaults.standard.string(forKey: "desktopCatNameTagMode")
             .flatMap(NameTagMode.init(rawValue:)) ?? .hover
         showStatusCues = UserDefaults.standard.object(forKey: "desktopCatStatusCues") as? Bool ?? true
+        allowScreenBlock = UserDefaults.standard.object(forKey: "mischiefScreenBlock") as? Bool ?? true
+        allowMouseSwat = UserDefaults.standard.bool(forKey: "mischiefMouseSwat")
+        allowKeyboardWalk = UserDefaults.standard.bool(forKey: "mischiefKeyboardWalk")
         seasonSetting = UserDefaults.standard.string(forKey: "seasonSetting")
             .flatMap(SeasonSetting.init(rawValue:)) ?? .northern
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -186,6 +199,11 @@ final class CatStore: ObservableObject {
         case .sleepMurmur: PetVoice.shared.play(previous == .nap ? .murmur : .purr, volume: vol, pitchFactor: pitch)
         case .petRub, .bellyUp, .loafNuzzle, .bellyNuzzle: PetVoice.shared.play(.purr, volume: vol, pitchFactor: pitch)
         case .greetSniff, .greetRub, .approach: PetVoice.shared.play(.trill, volume: vol * 0.85, pitchFactor: pitch)
+        case .puffYowl: PetVoice.shared.play(.yowl, volume: vol * 0.95, pitchFactor: pitch, allowOverlap: true)
+        case .startle: PetVoice.shared.play(.hiss, volume: vol * 0.88, pitchFactor: pitch, allowOverlap: true)
+        case .callOut:
+            let cue: PetVoice.Cue = Double.random(in: 0..<1) < 0.65 ? .yowl : .meow
+            PetVoice.shared.play(cue, volume: vol * 0.85, pitchFactor: pitch, allowOverlap: true)
         case .wakeStretch:
             if Double.random(in: 0..<1) < 0.35 {
                 PetVoice.shared.play(.meow, volume: vol * 0.72, pitchFactor: pitch)

@@ -10,6 +10,7 @@ final class DesktopOverlayController {
     private var touchPanel: NSPanel?
     private var input: DesktopCatInput?
     private var displayID: NSNumber?
+    private var currentFrame: CGRect = .zero
     private var visibilityObserver: AnyCancellable?
     private var passthroughObserver: AnyCancellable?
     private var screenObserver: NSObjectProtocol?
@@ -30,8 +31,20 @@ final class DesktopOverlayController {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.rebuildPanel() }
+            Task { @MainActor in self?.rebuildIfScreenChanged() }
         }
+    }
+
+    private func rebuildIfScreenChanged() {
+        guard let screen = NSScreen.screens.first(where: { id(of: $0) == displayID })
+                ?? NSScreen.main ?? NSScreen.screens.first else { return }
+        let nextID = id(of: screen)
+        let nextFrame = screen.visibleFrame
+        guard nextID != displayID || abs(nextFrame.width - currentFrame.width) > 2 ||
+                abs(nextFrame.height - currentFrame.height) > 2 ||
+                abs(nextFrame.origin.x - currentFrame.origin.x) > 2 ||
+                abs(nextFrame.origin.y - currentFrame.origin.y) > 2 else { return }
+        rebuildPanel()
     }
 
     func bringToPointerScreen() {
@@ -57,6 +70,7 @@ final class DesktopOverlayController {
                 ?? NSScreen.main ?? NSScreen.screens.first else { return }
         displayID = id(of: screen)
         let frame = screen.visibleFrame
+        currentFrame = frame
         let window = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
                              backing: .buffered, defer: false)
         window.title = "桌面上的猫咪"

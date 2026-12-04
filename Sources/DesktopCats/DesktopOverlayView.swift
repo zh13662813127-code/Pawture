@@ -42,6 +42,8 @@ private final class PointerSession {
     var placedUntil: [UUID: Date] = [:]
     var encounters = CatEncounters()
     var contactOffsets: [UUID: CGPoint] = [:]
+    var customBubbles: [UUID: (text: String, expires: Date)] = [:]
+    var nextMischiefAt: Date = Date.now.addingTimeInterval(14)
 
     func reset() {
         tracker = PettingTracker()
@@ -81,10 +83,16 @@ struct DesktopOverlayView: View {
         TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !store.overlayVisible)) { frame in
             ZStack {
                 Color.clear
-                ForEach(store.cats) { cat in
+                let orderedCats = store.cats.sorted { a, b in
+                    let ay = poses[a.id]?.position(at: frame.date).y ?? 0
+                    let by = poses[b.id]?.position(at: frame.date).y ?? 0
+                    return ay < by
+                }
+                ForEach(orderedCats) { cat in
                     if let pose = poses[cat.id] {
                         let elapsed = max(0, frame.date.timeIntervalSince(pose.started))
                         let showTag = showsNameTag(for: cat.id)
+                        let customText: String? = pointer.customBubbles[cat.id].flatMap { $0.expires > frame.date ? $0.text : nil }
                         RiggedCatPhotoView(profile: cat, action: pose.action,
                                            elapsed: elapsed,
                                            onVisibleFrame: {
@@ -95,7 +103,7 @@ struct DesktopOverlayView: View {
                             .scaleEffect(x: pose.facing, y: 1)
                             .overlay(alignment: .top) {
                                 if store.showStatusCues {
-                                    CatStatusCueView(action: pose.action, elapsed: elapsed, date: frame.date)
+                                    CatStatusCueView(action: pose.action, elapsed: elapsed, date: frame.date, customText: customText)
                                         .offset(y: -side * 0.04)
                                 }
                             }
@@ -166,9 +174,10 @@ struct DesktopOverlayView: View {
     }
 
     private func refreshContactOffsets() {
-        pointer.contactOffsets = Dictionary(uniqueKeysWithValues: store.cats.compactMap { cat in
-            pointer.surfaces[cat.id]?.cheekOffset(profile: cat, url: cat.photoURL, facingRight: true, side: side)
-                .map { (cat.id, $0) }
+        // Use visual-mass-aware nose/cheek offset scaled cleanly with `side` so two cats
+        // greeting or nuzzling face-to-face touch noses without overlapping each other's heads.
+        pointer.contactOffsets = Dictionary(uniqueKeysWithValues: store.cats.map { cat in
+            (cat.id, CGPoint(x: side * 0.43, y: 0))
         })
     }
 
@@ -185,8 +194,9 @@ struct DesktopOverlayView: View {
             let inset = side * (0.60 + 0.8 * CGFloat((i / 2) % 2))
             let initial = CGPoint(x: i.isMultiple(of: 2) ? inset : screenFrame.width - inset,
                                   y: (i / 4).isMultiple(of: 2) ? screenFrame.height - side * 0.65 : side * 0.65)
-            let point = clamp(store.restingSpot(for: cat.id, display: displayID, size: screenFrame.size) ?? initial)
-            pointer.beds[cat.id] = point
+            let point = clamp(store.livePositions[cat.id] ?? store.restingSpot(for: cat.id, display: displayID, size: screenFrame.size) ?? initial)
+            pointer.beds[cat.id] = store.restingSpot(for: cat.id, display: displayID, size: screenFrame.size) ?? point
+            store.livePositions[cat.id] = point
             let now = Date.now
             let initialAction: CatAction = i.isMultiple(of: 2) ? .watch : .loaf
             poses[cat.id] = OverlayPose(origin: point, destination: point, action: initialAction, facing: i.isMultiple(of: 2) ? 1 : -1,
@@ -222,6 +232,7 @@ struct DesktopOverlayView: View {
 
         trackInvitation(cursor: hit == nil ? cursor : nil, at: now)
         tickEncounters(at: now, blocked: NSEvent.pressedMouseButtons != 0)
+        tickMischief(cursor: cursor, at: now)
         for cat in store.cats {
             guard pointer.held?.cat != cat.id, !pointer.encounters.involves(cat.id), let pose = poses[cat.id] else { continue }
             if let visit = pose.visit {
@@ -348,15 +359,34 @@ struct DesktopOverlayView: View {
 
     private func applyEncounter(_ cues: [EncounterCue], at now: Date) {
         guard !cues.isEmpty else { return }
+        let kind = pointer.encounters.activeKind
+        let minNapGap = side * 0.80
         for cue in cues {
             guard let cat = store.cats.first(where: { $0.id == cue.catID }) else { continue }
+            var adjustedTarget = cue.target
+            // Prevent two napping/cuddling cats from ever overlapping each other's faces!
+            if kind == .sharedNap, let target = adjustedTarget {
+                for (otherID, otherPose) in poses where otherID != cat.id {
+                    let peerPos = otherPose.position(at: now)
+                    let dx = target.x - peerPos.x
+                    let dy = target.y - peerPos.y
+                    let dist = hypot(dx, dy)
+                    if dist < minNapGap {
+                        let sign: CGFloat = dx >= 0 ? 1 : -1
+                        let safeX = peerPos.x + sign * minNapGap
+                        let altX = peerPos.x - sign * minNapGap
+                        let chosenX = (safeX >= side * 0.5 && safeX <= screenFrame.width - side * 0.5) ? safeX : altX
+                        adjustedTarget = clamp(CGPoint(x: chosenX, y: peerPos.y + 4))
+                    }
+                }
+            }
             // Duration zero deliberately starts a normal, full-length rest.
-            begin(cue.action, for: cat, at: now, target: cue.target,
+            begin(cue.action, for: cat, at: now, target: adjustedTarget,
                   hold: cue.duration > 0 ? cue.duration : nil, lookingAt: cue.lookAt,
                   encounter: true, movementTime: cue.duration > 0 ? cue.duration : nil)
         }
         let actors = store.cats.filter { pointer.encounters.involves($0.id) }
-        if actors.count == 2, let kind = pointer.encounters.activeKind {
+        if actors.count == 2, let kind {
             let line = actors.map(\.name).joined(separator: "和") + " · " + kind.title
             if store.latestEvent != line { store.latestEvent = line }
         }
@@ -412,6 +442,7 @@ struct DesktopOverlayView: View {
         pose.origin = c
         pose.destination = c
         poses[id] = pose
+        store.livePositions[id] = c
     }
 
     private func release(_ id: UUID, moved: Bool) {
@@ -538,13 +569,87 @@ struct DesktopOverlayView: View {
         case .watch, .stalk:
             begin(response, for: cat, at: now, hold: 3, lookingAt: cursor)
         case .pounce:
-            let goal = cursor.map { p in CGPoint(x: p.x + (pose.position(at: now).x < p.x ? -42 : 42), y: p.y + 14) }
+            let pos = pose.position(at: now)
+            let goal = cursor.map { p in CGPoint(x: p.x + (pos.x < p.x ? -42 : 42), y: p.y + 14) }
             begin(.pounce, for: cat, at: now, target: goal, hold: 1.2, lookingAt: cursor)
+            if store.allowMouseSwat, let cursor {
+                let dir: CGFloat = cursor.x >= pos.x ? 1 : -1
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(260))
+                    if DesktopMischiefController.shared.swatCursor(directionX: dir) {
+                        pointer.customBubbles[cat.id] = ("啪！抓到鼠标啦🐾", Date.now.addingTimeInterval(2.4))
+                        store.voice(for: .callOut, from: .pounce, catID: cat.id)
+                        store.latestEvent = "\(cat.name)一爪把你的鼠标拍偏了！"
+                    }
+                }
+            }
             pointer.quietUntil = t + 11
         default:
             begin(.watch, for: cat, at: now, hold: 7.5)
             pointer.quietUntil = t + 7
         }
+    }
+
+    private func tickMischief(cursor: CGPoint?, at now: Date) {
+        guard store.mode == .mischief, now >= pointer.nextMischiefAt, pointer.held == nil else { return }
+        let freeCats = store.cats.filter { cat in
+            guard cat.rigBlueprint != nil, !pointer.encounters.involves(cat.id), let pose = poses[cat.id] else { return false }
+            let placed = (pointer.placedUntil[cat.id] ?? .distantPast) > now
+            return !placed && pose.visit == nil && pose.action.isAvailableForPlay
+        }
+        guard let cat = freeCats.randomElement(), let pose = poses[cat.id] else {
+            pointer.nextMischiefAt = now.addingTimeInterval(8)
+            return
+        }
+        let origin = pose.position(at: now)
+        let roll = Double.random(in: 0..<1)
+
+        // 1. 拍偏鼠标（需开启 allowMouseSwat，且鼠标在附近）
+        if store.allowMouseSwat, let cursor, origin.distance(to: cursor) < 280, roll < 0.35 {
+            let dir: CGFloat = cursor.x >= origin.x ? 1 : -1
+            let goal = clamp(CGPoint(x: cursor.x - dir * 48, y: cursor.y + 12))
+            begin(.pounce, for: cat, at: now, target: goal, hold: 1.15, lookingAt: cursor)
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(260))
+                if DesktopMischiefController.shared.swatCursor(directionX: dir) {
+                    pointer.customBubbles[cat.id] = ("啪！抓到鼠标啦🐾", Date.now.addingTimeInterval(2.4))
+                    store.voice(for: .callOut, from: .pounce, catID: cat.id)
+                    store.latestEvent = "\(cat.name)埋伏扑过来，把你的鼠标拍偏了！"
+                }
+            }
+            pointer.nextMischiefAt = now.addingTimeInterval(Double.random(in: 18...30))
+            return
+        }
+
+        // 2. 踩键盘乱打字（需开启 allowKeyboardWalk 且已授辅助功能权限）
+        if store.allowKeyboardWalk, DesktopMischiefController.shared.isAccessibilityTrusted, roll < 0.62 {
+            if let typed = DesktopMischiefController.shared.typeCatPawBurst() {
+                let target = nearbyPoint(from: origin, minRadius: 120, maxRadius: 240)
+                begin(.wander, for: cat, at: now, target: target, next: .watch)
+                pointer.customBubbles[cat.id] = ("踩键盘: \(typed)🐾", now.addingTimeInterval(2.8))
+                store.voice(for: .callOut, from: pose.action, catID: cat.id)
+                store.latestEvent = "\(cat.name)从键盘上踩了过去：\(typed)"
+                pointer.nextMischiefAt = now.addingTimeInterval(Double.random(in: 26...42))
+                return
+            }
+        }
+
+        // 3. 挡住你正在看/读的内容（无需权限，直接走过来在光标正下方揣手趴下！）
+        if store.allowScreenBlock, let cursor, pointer.stillness.seconds >= 5.0 {
+            let blockSpot = clamp(CGPoint(x: cursor.x + CGFloat.random(in: -24...24), y: cursor.y + 38))
+            if origin.distance(to: blockSpot) > 55 {
+                let lines = ["别看了，摸我~", "就趴这儿!", "陪我玩嘛~"]
+                let line = lines.randomElement() ?? "别看了，摸我~"
+                begin(.wander, for: cat, at: now, target: blockSpot, next: .loaf)
+                pointer.customBubbles[cat.id] = (line, now.addingTimeInterval(4.5))
+                store.voice(for: .callOut, from: pose.action, catID: cat.id)
+                store.latestEvent = "\(cat.name)偏偏走到你正在看的地方趴下了。"
+                pointer.nextMischiefAt = now.addingTimeInterval(Double.random(in: 22...36))
+                return
+            }
+        }
+
+        pointer.nextMischiefAt = now.addingTimeInterval(10)
     }
 
     private func cheekPosition(for cat: CatProfile, origin: CGPoint, cursor: CGPoint) -> CGPoint? {
@@ -566,7 +671,7 @@ struct DesktopOverlayView: View {
     }
 
     private func travelDuration(_ distance: CGFloat, for action: CatAction) -> Double {
-        distance < 1 ? 0 : min(6.5, max(0.25, distance / action.speed))
+        distance < 1 ? 0 : min(6.5, max(0.42, distance / action.speed))
     }
 
     private func hitTest(cat: CatProfile, at p: CGPoint, time: Date) -> Bool {
@@ -611,7 +716,8 @@ struct DesktopOverlayView: View {
                                    bellyEnd: action == .bellyNuzzle ? (previous.action == .bellyUp ? previous.ready : previous.bellyEnd) : nil,
                                    waitingForClip: waiting, fromEncounter: encounter)
         store.recordLiveAction(action, for: cat.id)
-        if action == .greetSniff || action == .greetRub || action == .wakeStretch {
+        store.livePositions[cat.id] = dest
+        if [.greetSniff, .greetRub, .wakeStretch, .puffYowl, .callOut, .startle].contains(action) {
             store.voice(for: action, from: previous.action, catID: cat.id)
         }
         if !encounter && pointer.encounters.activeKind == nil { store.latestEvent = cat.name + action.title + "。" }
@@ -629,14 +735,27 @@ struct DesktopOverlayView: View {
 
     private func destination(for action: CatAction, from p: CGPoint, cursor: CGPoint?) -> CGPoint? {
         switch action {
-        case .chase, .pounce: return cursor ?? randomPoint()
-        case .wander, .zoom: return randomPoint()
+        case .chase, .pounce: return cursor ?? nearbyPoint(from: p, minRadius: 140, maxRadius: 360)
+        case .wander: return nearbyPoint(from: p, minRadius: 130, maxRadius: 340)
+        case .zoom: return nearbyPoint(from: p, minRadius: 220, maxRadius: 480)
         case .approach, .stalk:
-            guard let cursor else { return action == .approach ? randomPoint() : nil }
+            guard let cursor else { return action == .approach ? nearbyPoint(from: p, minRadius: 130, maxRadius: 320) : nil }
             let dx = p.x < cursor.x ? -1.0 : 1.0
             return CGPoint(x: cursor.x + dx * (action == .stalk ? 100 : 58), y: cursor.y + 14)
         default: return nil
         }
+    }
+
+    private func nearbyPoint(from origin: CGPoint, minRadius: CGFloat, maxRadius: CGFloat) -> CGPoint {
+        for _ in 0..<8 {
+            let angle = CGFloat.random(in: 0..<(2 * .pi))
+            let dist = CGFloat.random(in: minRadius...maxRadius)
+            let candidate = clamp(CGPoint(x: origin.x + cos(angle) * dist, y: origin.y + sin(angle) * dist))
+            if candidate.distance(to: origin) >= minRadius * 0.65 {
+                return candidate
+            }
+        }
+        return randomPoint()
     }
 
     private func randomPoint() -> CGPoint {
@@ -667,10 +786,10 @@ private extension CatAction {
 
     var speed: CGFloat {
         switch self {
-        case .zoom, .chase, .pounce: 720
-        case .playTogether: 350
+        case .zoom, .chase, .pounce: 400
+        case .playTogether: 290
         case .stalk: 105
-        default: 175
+        default: 165
         }
     }
 
@@ -681,8 +800,26 @@ private struct CatStatusCueView: View {
     let action: CatAction
     let elapsed: TimeInterval
     let date: Date
+    var customText: String? = nil
 
     var body: some View {
+        if let customText {
+            Text(customText)
+                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .foregroundStyle(Palette.terracotta)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3.5)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().stroke(Palette.terracotta.opacity(0.45), lineWidth: 1))
+                .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
+                .offset(y: -8)
+        } else {
+            standardCue
+        }
+    }
+
+    @ViewBuilder
+    private var standardCue: some View {
         switch action {
         case .nap:
             let cycle = (date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3.6)) / 3.6
@@ -726,11 +863,43 @@ private struct CatStatusCueView: View {
                 .opacity(fade)
                 .offset(y: -p * 10)
         case .startle:
-            let p = min(1, elapsed / 0.7)
-            Text("!")
-                .font(.system(size: 15, weight: .heavy, design: .rounded))
+            let p = min(1, elapsed / 0.85)
+            let fade = sin(.pi * min(1, p))
+            Text("哈！💢")
+                .font(.system(size: 12, weight: .bold, design: .rounded))
                 .foregroundStyle(Palette.terracotta)
-                .opacity(max(0, 1 - p))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(.ultraThinMaterial, in: Capsule())
+                .opacity(fade)
+                .offset(y: -p * 14)
+        case .puffYowl:
+            let p = min(1, elapsed / 1.55)
+            let fade = sin(.pi * min(1, p))
+            let shake = sin(elapsed * 26) * 2.0
+            let lines = ["老吴~~💢", "嗷呜!!💢", "老吴老吴!"]
+            let line = lines[Int(abs(date.timeIntervalSinceReferenceDate / 2.0)) % lines.count]
+            Text(line)
+                .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                .foregroundStyle(Palette.terracotta)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().stroke(Palette.terracotta.opacity(0.45), lineWidth: 1))
+                .opacity(fade)
+                .offset(x: shake, y: -p * 12)
+        case .callOut:
+            let p = min(1, elapsed / 1.35)
+            let fade = sin(.pi * min(1, p))
+            let lines = ["老吴~?", "嗷呜~", "喵呜~?"]
+            let line = lines[Int(abs(date.timeIntervalSinceReferenceDate / 2.0)) % lines.count]
+            Text(line)
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .foregroundStyle(Palette.ink.opacity(0.85))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(.ultraThinMaterial, in: Capsule())
+                .opacity(fade)
                 .offset(y: -p * 12)
         default:
             EmptyView()

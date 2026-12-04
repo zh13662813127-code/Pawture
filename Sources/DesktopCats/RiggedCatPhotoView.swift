@@ -120,6 +120,8 @@ extension CatAction {
         case .pounce: .pounce
         case .startle: .startle
         case .bellyUp: .bellyUp
+        case .puffYowl: .puffYowl
+        case .callOut: .callOut
         }
     }
 }
@@ -132,6 +134,7 @@ private extension CatMotion {
         if self == .loafNuzzle { return next == .loaf }
         if self == .bellyUp { return next == .bellyNuzzle }
         if self == .bellyNuzzle { return next == .bellyUp }
+        if self == .puffYowl { return next == .startle || next == .puffYowl }
         return (self == .curlSleep || self == .sleepMurmur) &&
             (next == .curlSleep || next == .sleepMurmur || next == .wakeStretch)
     }
@@ -153,6 +156,8 @@ extension CatMotion {
         case .petRub: 2.5
         case .greetSniff: 0.95
         case .greetRub: 1.45
+        case .puffYowl: 1.55
+        case .callOut: 1.35
         }
     }
 }

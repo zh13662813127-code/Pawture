@@ -4,35 +4,78 @@ import Foundation
 import ImageIO
 import SwiftUI
 
+/// A single cutout pose paired with its measured opaque visual-mass factor (`sqrt(opaqueArea) / max(w, h)`),
+/// so every pose renders at the exact same physical cat size regardless of tail or paw bounding-box shape.
+struct NormalizedPoseImage: Sendable {
+    let image: CGImage
+    let width: CGFloat
+    let height: CGFloat
+    /// Effective diameter of the cat's actual fur mass in source-image pixels (`sqrt(opaquePixelCount)`).
+    let massDiameter: CGFloat
+
+    init(_ image: CGImage) {
+        self.image = image
+        self.width = CGFloat(max(1, image.width))
+        self.height = CGFloat(max(1, image.height))
+        self.massDiameter = Self.measureMassDiameter(image)
+    }
+
+    private static func measureMassDiameter(_ image: CGImage) -> CGFloat {
+        let sample = 64
+        var buf = [UInt8](repeating: 0, count: sample * sample * 4)
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue).union(.byteOrder32Big)
+        let ok = buf.withUnsafeMutableBytes { ptr -> Bool in
+            guard let ctx = CGContext(
+                data: ptr.baseAddress, width: sample, height: sample,
+                bitsPerComponent: 8, bytesPerRow: sample * 4, space: cs, bitmapInfo: info.rawValue
+            ) else { return false }
+            ctx.interpolationQuality = .low
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: sample, height: sample))
+            return true
+        }
+        guard ok else { return sqrt(CGFloat(image.width * image.height)) * 0.6 }
+        var opaque = 0
+        for i in stride(from: 3, to: buf.count, by: 4) where buf[i] > 40 {
+            opaque += 1
+        }
+        let fillRatio = max(0.12, Double(opaque) / Double(sample * sample))
+        let totalArea = Double(image.width) * Double(image.height) * fillRatio
+        return CGFloat(sqrt(totalArea))
+    }
+}
+
 /// Holds all transparent pose cutouts for a single cat, loaded once and cached in memory.
 struct PhotoPosePack: Sendable {
     let url: URL
-    let idle: CGImage
-    let walk1: CGImage?
-    let walk2: CGImage?
-    let walk3: CGImage?
-    let loaf: CGImage?
-    let loafPurr: CGImage?
-    let sleep: CGImage?
-    let stretch: CGImage?
-    let belly: CGImage?
-    let bellyPurr: CGImage?
-    let rub: CGImage?
+    let idle: NormalizedPoseImage
+    let walk1: NormalizedPoseImage?
+    let walk2: NormalizedPoseImage?
+    let walk3: NormalizedPoseImage?
+    let loaf: NormalizedPoseImage?
+    let loafPurr: NormalizedPoseImage?
+    let sleep: NormalizedPoseImage?
+    let stretch: NormalizedPoseImage?
+    let belly: NormalizedPoseImage?
+    let bellyPurr: NormalizedPoseImage?
+    let rub: NormalizedPoseImage?
+    let puff: NormalizedPoseImage?
 
     static func load(from photoURL: URL) -> PhotoPosePack? {
-        func loadImage(_ url: URL, maxPixels: Int = 640) -> CGImage? {
-            guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-            return CGImageSourceCreateThumbnailAtIndex(src, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: maxPixels
-            ] as CFDictionary)
+        func loadImage(_ url: URL, maxPixels: Int = 640) -> NormalizedPoseImage? {
+            guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [
+                      kCGImageSourceCreateThumbnailFromImageAlways: true,
+                      kCGImageSourceCreateThumbnailWithTransform: true,
+                      kCGImageSourceThumbnailMaxPixelSize: maxPixels
+                  ] as CFDictionary) else { return nil }
+            return NormalizedPoseImage(cg)
         }
 
         guard let primary = loadImage(photoURL) else { return nil }
         let dir = photoURL.deletingLastPathComponent()
         let base = photoURL.deletingPathExtension().lastPathComponent
-        func variant(_ suffix: String) -> CGImage? {
+        func variant(_ suffix: String) -> NormalizedPoseImage? {
             loadImage(dir.appendingPathComponent("\(base)-\(suffix).png"))
         }
 
@@ -48,30 +91,32 @@ struct PhotoPosePack: Sendable {
             stretch: variant("stretch"),
             belly: variant("belly"),
             bellyPurr: variant("belly_purr"),
-            rub: variant("rub")
+            rub: variant("rub"),
+            puff: variant("puff")
         )
     }
 
     func primaryImage(for motion: CatMotion) -> CGImage {
         switch motion {
-        case .idle: idle
-        case .walk, .run, .startle, .greetSniff: walk1 ?? idle
-        case .pounce: walk2 ?? walk1 ?? idle
-        case .stalk: stretch ?? walk2 ?? idle
-        case .loaf: loaf ?? idle
-        case .loafNuzzle: loafPurr ?? loaf ?? idle
-        case .curlSleep, .sleepMurmur: sleep ?? loaf ?? idle
-        case .wakeStretch: stretch ?? loaf ?? idle
-        case .bellyUp: belly ?? loaf ?? idle
-        case .bellyNuzzle: bellyPurr ?? belly ?? loaf ?? idle
-        case .petRub, .greetRub: rub ?? walk1 ?? idle
+        case .idle, .callOut: idle.image
+        case .walk, .run, .greetSniff: (walk1 ?? idle).image
+        case .startle, .puffYowl: (puff ?? walk1 ?? idle).image
+        case .pounce: (walk2 ?? walk1 ?? idle).image
+        case .stalk: (stretch ?? walk2 ?? idle).image
+        case .loaf: (loaf ?? idle).image
+        case .loafNuzzle: (loafPurr ?? loaf ?? idle).image
+        case .curlSleep, .sleepMurmur: (sleep ?? loaf ?? idle).image
+        case .wakeStretch: (stretch ?? loaf ?? idle).image
+        case .bellyUp: (belly ?? loaf ?? idle).image
+        case .bellyNuzzle: (bellyPurr ?? belly ?? loaf ?? idle).image
+        case .petRub, .greetRub: (rub ?? walk1 ?? idle).image
         }
     }
 }
 
 /// Single-layer 60 FPS GPU `Canvas` compositor.
-/// Draws shadow, outgoing transition pose, and active pose inside ONE persistent backing layer
-/// so SwiftUI never tears down/recreates `CALayer`s — completely eliminating white flashes and stutter.
+/// Every pose is normalized by visual fur mass (`massDiameter`) so the cat NEVER randomly shrinks
+/// or grows between walking, loafing, sleeping, stretching, puffing up, or rolling belly-up.
 struct PhotoPoseStageView: View {
     let pack: PhotoPosePack
     let motion: CatMotion
@@ -81,15 +126,15 @@ struct PhotoPoseStageView: View {
     let transitionProgress: Double // 0 = outgoing, 1 = current
 
     private struct PoseLayer {
-        let image: CGImage
+        let pose: NormalizedPoseImage
         var alpha: Double = 1
         var dx: CGFloat = 0
         var dy: CGFloat = 0
         var scaleX: CGFloat = 1
         var scaleY: CGFloat = 1
         var rotation: Double = 0
-        var maxWidthRatio: CGFloat = 0.82
-        var maxHeightRatio: CGFloat = 0.77
+        /// Multiplier on the canonical visual body mass (`1.0` = exact same physical cat size).
+        var massBias: CGFloat = 1.0
         var groundRatio: CGFloat = 0.905
     }
 
@@ -107,12 +152,10 @@ struct PhotoPoseStageView: View {
             let smoothFade = fade * fade * (3 - 2 * fade)
             let hasOutgoing = outgoingMotion != nil && outgoingMotion != motion && smoothFade < 0.995
 
-            let shadowW: CGFloat
-            let shadowA: Double
             if hasOutgoing, let prev = outgoingMotion {
                 let prevSnap = evaluate(motion: prev, elapsed: outgoingElapsed)
-                shadowW = prevSnap.shadowWidthRatio + (currentSnap.shadowWidthRatio - prevSnap.shadowWidthRatio) * CGFloat(smoothFade)
-                shadowA = prevSnap.shadowAlpha + (currentSnap.shadowAlpha - prevSnap.shadowAlpha) * smoothFade
+                let shadowW = prevSnap.shadowWidthRatio + (currentSnap.shadowWidthRatio - prevSnap.shadowWidthRatio) * CGFloat(smoothFade)
+                let shadowA = prevSnap.shadowAlpha + (currentSnap.shadowAlpha - prevSnap.shadowAlpha) * smoothFade
                 drawShadow(in: &context, size: size, side: side, widthRatio: shadowW, alpha: shadowA)
 
                 let outMul = min(1.0, (1.0 - smoothFade) * 1.9)
@@ -151,13 +194,15 @@ struct PhotoPoseStageView: View {
         let finalAlpha = min(1.0, max(0.0, layer.alpha * opacityMultiplier))
         guard finalAlpha > 0.004 else { return }
 
-        let iw = CGFloat(layer.image.width)
-        let ih = CGFloat(layer.image.height)
-        guard iw > 0, ih > 0 else { return }
+        // Mass-normalized sizing: every pose renders with the exact same visual fur mass,
+        // only gently clamped to stay inside the 0.90*side canvas bounds.
+        let targetMass = side * 0.52 * layer.massBias
+        let massFit = targetMass / max(1, layer.pose.massDiameter)
+        let boundsCap = min((side * 0.90) / layer.pose.width, (side * 0.86) / layer.pose.height)
+        let fit = min(massFit, boundsCap)
 
-        let fit = min((side * layer.maxWidthRatio) / iw, (side * layer.maxHeightRatio) / ih)
-        let w = iw * fit
-        let h = ih * fit
+        let w = layer.pose.width * fit
+        let h = layer.pose.height * fit
         let scale = side / 384.0
         let pivotX = size.width * 0.5 + layer.dx * scale
         let pivotY = size.height * layer.groundRatio + layer.dy * scale
@@ -167,7 +212,7 @@ struct PhotoPoseStageView: View {
         drawCtx.translateBy(x: pivotX, y: pivotY)
         drawCtx.rotate(by: .radians(layer.rotation))
         drawCtx.scaleBy(x: layer.scaleX, y: layer.scaleY)
-        let resolved = drawCtx.resolve(Image(decorative: layer.image, scale: 1))
+        let resolved = drawCtx.resolve(Image(decorative: layer.pose.image, scale: 1))
         drawCtx.draw(resolved, in: CGRect(x: -w * 0.5, y: -h, width: w, height: h))
     }
 
@@ -189,22 +234,18 @@ struct PhotoPoseStageView: View {
             let idxA = Int(floor(pos)) % n
             let idxB = (idxA + 1) % n
             let frac = pos - floor(pos)
-            // Tight, crisp transition window at the end of each stride beat so legs stay sharp
-            // (no muddy 50/50 double-exposure) while continuous body wave keeps motion fluid.
             let blend = smoothstep(0.62, 1.0, frac)
             let wave = 0.5 - 0.5 * cos(p * tau * Double(n))
-            let bob = -CGFloat(wave) * (running ? 13.0 : 5.5)
-            let sway = sin(p * tau) * (running ? 0.038 : 0.015)
-            let sx: CGFloat = running ? 1.025 : 1.0
+            let bob = -CGFloat(wave) * (running ? 12.0 : 5.0)
+            let sway = sin(p * tau) * (running ? 0.036 : 0.014)
+            let sx: CGFloat = running ? 1.02 : 1.0
             let sy: CGFloat = running ? 0.985 : 1.0
-            let wr: CGFloat = running ? 0.84 : 0.82
-            let hr: CGFloat = 0.76
             if n == 1 || blend <= 0.01 {
-                layers.append(PoseLayer(image: frames[idxA], alpha: 1.0, dy: bob, scaleX: sx, scaleY: sy, rotation: sway, maxWidthRatio: wr, maxHeightRatio: hr))
+                layers.append(PoseLayer(pose: frames[idxA], alpha: 1.0, dy: bob, scaleX: sx, scaleY: sy, rotation: sway))
             } else {
                 let baseAlpha = min(1.0, (1.0 - blend) * 2.2)
-                layers.append(PoseLayer(image: frames[idxA], alpha: baseAlpha, dy: bob, scaleX: sx, scaleY: sy, rotation: sway, maxWidthRatio: wr, maxHeightRatio: hr))
-                layers.append(PoseLayer(image: frames[idxB], alpha: blend, dy: bob, scaleX: sx, scaleY: sy, rotation: sway, maxWidthRatio: wr, maxHeightRatio: hr))
+                layers.append(PoseLayer(pose: frames[idxA], alpha: baseAlpha, dy: bob, scaleX: sx, scaleY: sy, rotation: sway))
+                layers.append(PoseLayer(pose: frames[idxB], alpha: blend, dy: bob, scaleX: sx, scaleY: sy, rotation: sway))
             }
             shadowW = 0.54 - abs(bob) * 0.0025
             shadowA = running ? 0.16 : 0.20
@@ -213,14 +254,13 @@ struct PhotoPoseStageView: View {
         switch motion {
         case .idle:
             let breath = sin(p * tau)
-            let tilt = sin(p * tau * 0.5) * 0.018
+            let tilt = sin(p * tau * 0.5) * 0.016
             layers.append(PoseLayer(
-                image: pack.idle,
-                scaleX: 1 - CGFloat(breath) * 0.008,
-                scaleY: 1 + CGFloat(breath) * 0.015,
+                pose: pack.idle,
+                scaleX: 1 - CGFloat(breath) * 0.007,
+                scaleY: 1 + CGFloat(breath) * 0.014,
                 rotation: tilt,
-                maxWidthRatio: 0.74,
-                maxHeightRatio: 0.76
+                massBias: 0.98
             ))
             shadowW = 0.44
 
@@ -234,14 +274,12 @@ struct PhotoPoseStageView: View {
             let pose = pack.stretch ?? pack.walk2 ?? pack.idle
             let wiggle = sin(p * tau * 3)
             layers.append(PoseLayer(
-                image: pose,
+                pose: pose,
                 dx: CGFloat(wiggle) * 4.5,
                 dy: 5,
                 scaleX: 1.03,
-                scaleY: 0.93,
-                rotation: wiggle * 0.024,
-                maxWidthRatio: 0.84,
-                maxHeightRatio: 0.74
+                scaleY: 0.94,
+                rotation: wiggle * 0.022
             ))
             shadowW = 0.56
 
@@ -249,44 +287,79 @@ struct PhotoPoseStageView: View {
             let pose = pack.walk2 ?? pack.walk1 ?? pack.idle
             let arc = sin(p * .pi)
             layers.append(PoseLayer(
-                image: pose,
+                pose: pose,
                 dx: CGFloat(p - 0.5) * 14,
-                dy: -CGFloat(arc) * 32,
-                scaleX: 1.04,
+                dy: -CGFloat(arc) * 28,
+                scaleX: 1.03,
                 scaleY: 0.97,
-                rotation: (0.5 - p) * 0.18,
-                maxWidthRatio: 0.84,
-                maxHeightRatio: 0.76
+                rotation: (0.5 - p) * 0.16
             ))
             shadowW = 0.52 - CGFloat(arc) * 0.10
             shadowA = 0.18 - arc * 0.06
 
         case .startle:
-            let pose = pack.walk1 ?? pack.idle
+            let pose = pack.puff ?? pack.walk1 ?? pack.idle
             let s = sin(min(1, p * 1.35) * .pi)
             layers.append(PoseLayer(
-                image: pose,
-                dy: -CGFloat(s) * 28,
-                scaleX: 1 + CGFloat(s) * 0.055,
-                scaleY: 1 + CGFloat(s) * 0.055,
+                pose: pose,
+                dy: -CGFloat(s) * 26,
+                scaleX: 1 + CGFloat(s) * 0.05,
+                scaleY: 1 + CGFloat(s) * 0.05,
                 rotation: -s * 0.05,
-                maxWidthRatio: 0.80,
-                maxHeightRatio: 0.76
+                massBias: 1.05
             ))
-            shadowW = 0.48 - CGFloat(s) * 0.06
+            shadowW = 0.50 - CGFloat(s) * 0.06
+
+        case .puffYowl:
+            let pose = pack.puff ?? pack.walk1 ?? pack.idle
+            let lunge = sin(p * .pi)
+            let tremble = sin(p * tau * 5.0) * (0.4 + 0.6 * lunge)
+            layers.append(PoseLayer(
+                pose: pose,
+                dx: CGFloat(lunge) * 10 + CGFloat(tremble) * 2.2,
+                dy: -CGFloat(lunge) * 4,
+                scaleX: 1 + CGFloat(lunge) * 0.03,
+                scaleY: 1 + CGFloat(lunge) * 0.04,
+                rotation: tremble * 0.018 + lunge * 0.022,
+                massBias: 1.05
+            ))
+            shadowW = 0.54
+
+        case .callOut:
+            let pose = pack.puff ?? pack.walk1 ?? pack.idle
+            let base = pack.walk1 ?? pack.idle
+            let peak = sin(p * .pi)
+            let openMouth = min(smoothstep(0.08, 0.30, p), 1 - smoothstep(0.70, 0.94, p))
+            if openMouth < 0.995 {
+                layers.append(PoseLayer(
+                    pose: base, alpha: min(1.0, (1.0 - openMouth) * 2.1),
+                    dx: CGFloat(peak) * 6, dy: -CGFloat(peak) * 3,
+                    scaleY: 1 + CGFloat(peak) * 0.02,
+                    rotation: -peak * 0.024
+                ))
+            }
+            if openMouth > 0.005 && pose.image !== base.image {
+                layers.append(PoseLayer(
+                    pose: pose, alpha: openMouth,
+                    dx: CGFloat(peak) * 8, dy: -CGFloat(peak) * 4,
+                    scaleY: 1 + CGFloat(peak) * 0.026,
+                    rotation: -peak * 0.028,
+                    massBias: 1.02
+                ))
+            }
+            shadowW = 0.50
 
         case .loaf:
             let pose = pack.loaf ?? pack.idle
             let breath = sin(p * tau)
             layers.append(PoseLayer(
-                image: pose,
+                pose: pose,
                 scaleX: 1 + CGFloat(breath) * 0.007,
                 scaleY: 1 + CGFloat(breath) * 0.018,
-                maxWidthRatio: 0.81,
-                maxHeightRatio: 0.65,
+                massBias: 0.96,
                 groundRatio: 0.91
             ))
-            shadowW = 0.58
+            shadowW = 0.56
 
         case .loafNuzzle:
             let base = pack.loaf ?? pack.idle
@@ -296,55 +369,53 @@ struct PhotoPoseStageView: View {
             let rubWave = sin(p * tau * 1.5) * bliss
             if bliss < 0.995 {
                 layers.append(PoseLayer(
-                    image: base, alpha: min(1.0, (1.0 - bliss) * 2.1),
+                    pose: base, alpha: min(1.0, (1.0 - bliss) * 2.1),
                     dx: CGFloat(arc) * 8, dy: -CGFloat(arc) * 2.5,
                     scaleY: 1 + CGFloat(arc) * 0.02,
                     rotation: arc * 0.03,
-                    maxWidthRatio: 0.81, maxHeightRatio: 0.65, groundRatio: 0.91
+                    massBias: 0.96, groundRatio: 0.91
                 ))
             }
-            if bliss > 0.005 && purr !== base {
+            if bliss > 0.005 && purr.image !== base.image {
                 layers.append(PoseLayer(
-                    image: purr, alpha: bliss,
+                    pose: purr, alpha: bliss,
                     dx: CGFloat(arc) * 11 + CGFloat(rubWave) * 4.5,
                     dy: -CGFloat(arc) * 4.5,
                     scaleX: 1 + CGFloat(arc) * 0.015,
                     scaleY: 1 + CGFloat(arc) * 0.03,
                     rotation: arc * 0.032 + rubWave * 0.022,
-                    maxWidthRatio: 0.82, maxHeightRatio: 0.66, groundRatio: 0.91
+                    massBias: 0.96, groundRatio: 0.91
                 ))
             }
-            shadowW = 0.58
+            shadowW = 0.56
 
         case .curlSleep:
             let pose = pack.sleep ?? pack.loaf ?? pack.idle
             let breath = sin(p * tau)
             layers.append(PoseLayer(
-                image: pose,
-                scaleX: 1 + CGFloat(breath) * 0.011,
-                scaleY: 1 + CGFloat(breath) * 0.025,
-                maxWidthRatio: 0.82,
-                maxHeightRatio: 0.62,
+                pose: pose,
+                scaleX: 1 + CGFloat(breath) * 0.010,
+                scaleY: 1 + CGFloat(breath) * 0.024,
+                massBias: 0.94,
                 groundRatio: 0.91
             ))
-            shadowW = 0.60
+            shadowW = 0.58
 
         case .sleepMurmur:
             let pose = pack.sleep ?? pack.loaf ?? pack.idle
             let snuggle = sin(p * .pi)
             let wiggle = sin(p * tau * 2) * 0.02 * snuggle
             layers.append(PoseLayer(
-                image: pose,
+                pose: pose,
                 dx: CGFloat(snuggle) * 3.5,
                 dy: -CGFloat(snuggle) * 3.5,
-                scaleX: 1 + CGFloat(snuggle) * 0.016,
-                scaleY: 1 + CGFloat(snuggle) * 0.028,
+                scaleX: 1 + CGFloat(snuggle) * 0.015,
+                scaleY: 1 + CGFloat(snuggle) * 0.026,
                 rotation: wiggle,
-                maxWidthRatio: 0.82,
-                maxHeightRatio: 0.62,
+                massBias: 0.94,
                 groundRatio: 0.91
             ))
-            shadowW = 0.60
+            shadowW = 0.58
 
         case .wakeStretch:
             let sleepImg = pack.sleep ?? pack.loaf ?? pack.idle
@@ -352,39 +423,39 @@ struct PhotoPoseStageView: View {
             let loafImg = pack.loaf ?? pack.idle
             if p < 0.24 {
                 let t = smoothstep(0, 0.24, p)
-                layers.append(PoseLayer(image: sleepImg, alpha: min(1.0, (1.0 - t) * 2.1), maxWidthRatio: 0.82, maxHeightRatio: 0.62, groundRatio: 0.91))
-                layers.append(PoseLayer(image: stretchImg, alpha: t, scaleX: 0.96 + 0.04 * CGFloat(t), maxWidthRatio: 0.85, maxHeightRatio: 0.78, groundRatio: 0.91))
+                layers.append(PoseLayer(pose: sleepImg, alpha: min(1.0, (1.0 - t) * 2.1), massBias: 0.94, groundRatio: 0.91))
+                layers.append(PoseLayer(pose: stretchImg, alpha: t, scaleX: 0.96 + 0.04 * CGFloat(t), massBias: 1.0, groundRatio: 0.91))
             } else if p < 0.76 {
                 let mid = (p - 0.24) / 0.52
                 let pull = sin(mid * .pi)
                 layers.append(PoseLayer(
-                    image: stretchImg,
+                    pose: stretchImg,
                     dx: CGFloat(pull) * 7,
-                    scaleX: 1 + CGFloat(pull) * 0.048,
+                    scaleX: 1 + CGFloat(pull) * 0.045,
                     scaleY: 1 - CGFloat(pull) * 0.018,
-                    maxWidthRatio: 0.85, maxHeightRatio: 0.78, groundRatio: 0.91
+                    massBias: 1.0,
+                    groundRatio: 0.91
                 ))
             } else {
                 let t = smoothstep(0.76, 1.0, p)
-                layers.append(PoseLayer(image: stretchImg, alpha: min(1.0, (1.0 - t) * 2.1), maxWidthRatio: 0.85, maxHeightRatio: 0.78, groundRatio: 0.91))
-                layers.append(PoseLayer(image: loafImg, alpha: t, maxWidthRatio: 0.81, maxHeightRatio: 0.65, groundRatio: 0.91))
+                layers.append(PoseLayer(pose: stretchImg, alpha: min(1.0, (1.0 - t) * 2.1), massBias: 1.0, groundRatio: 0.91))
+                layers.append(PoseLayer(pose: loafImg, alpha: t, massBias: 0.96, groundRatio: 0.91))
             }
-            shadowW = 0.62
+            shadowW = 0.60
 
         case .bellyUp:
             let pose = pack.belly ?? pack.loaf ?? pack.idle
             let sway = sin(p * tau)
             layers.append(PoseLayer(
-                image: pose,
+                pose: pose,
                 dy: -CGFloat(abs(sway)) * 2.5,
                 scaleX: 1 + CGFloat(sway) * 0.010,
-                scaleY: 1 + CGFloat(abs(sway)) * 0.016,
-                rotation: sway * 0.038,
-                maxWidthRatio: 0.86,
-                maxHeightRatio: 0.56,
+                scaleY: 1 + CGFloat(abs(sway)) * 0.015,
+                rotation: sway * 0.036,
+                massBias: 0.98,
                 groundRatio: 0.905
             ))
-            shadowW = 0.64
+            shadowW = 0.62
 
         case .bellyNuzzle:
             let base = pack.belly ?? pack.loaf ?? pack.idle
@@ -394,23 +465,23 @@ struct PhotoPoseStageView: View {
             let lift = sin(p * .pi)
             if bliss < 0.995 {
                 layers.append(PoseLayer(
-                    image: base, alpha: min(1.0, (1.0 - bliss) * 2.1),
+                    pose: base, alpha: min(1.0, (1.0 - bliss) * 2.1),
                     dy: -CGFloat(lift) * 3,
-                    scaleX: 1 + CGFloat(lift) * 0.015, scaleY: 1 + CGFloat(lift) * 0.018,
-                    rotation: knead * 0.03,
-                    maxWidthRatio: 0.86, maxHeightRatio: 0.56, groundRatio: 0.905
+                    scaleX: 1 + CGFloat(lift) * 0.014, scaleY: 1 + CGFloat(lift) * 0.018,
+                    rotation: knead * 0.028,
+                    massBias: 0.98, groundRatio: 0.905
                 ))
             }
-            if bliss > 0.005 && purr !== base {
+            if bliss > 0.005 && purr.image !== base.image {
                 layers.append(PoseLayer(
-                    image: purr, alpha: bliss,
+                    pose: purr, alpha: bliss,
                     dx: CGFloat(knead) * 3.5, dy: -CGFloat(lift) * 4,
                     scaleX: 1 + CGFloat(lift) * 0.018, scaleY: 1 + CGFloat(lift) * 0.024,
-                    rotation: knead * 0.045,
-                    maxWidthRatio: 0.86, maxHeightRatio: 0.56, groundRatio: 0.905
+                    rotation: knead * 0.042,
+                    massBias: 0.98, groundRatio: 0.905
                 ))
             }
-            shadowW = 0.64
+            shadowW = 0.62
 
         case .petRub:
             let base = pack.walk1 ?? pack.idle
@@ -420,22 +491,20 @@ struct PhotoPoseStageView: View {
             let arch = sin(p * .pi)
             if bliss < 0.995 {
                 layers.append(PoseLayer(
-                    image: base, alpha: min(1.0, (1.0 - bliss) * 2.1),
+                    pose: base, alpha: min(1.0, (1.0 - bliss) * 2.1),
                     dx: CGFloat(arch) * 9, dy: -CGFloat(arch) * 2.5,
-                    scaleY: 1 + CGFloat(arch) * 0.022,
-                    rotation: arch * 0.028,
-                    maxWidthRatio: 0.80, maxHeightRatio: 0.76
+                    scaleY: 1 + CGFloat(arch) * 0.02,
+                    rotation: arch * 0.026
                 ))
             }
-            if bliss > 0.005 && purr !== base {
+            if bliss > 0.005 && purr.image !== base.image {
                 layers.append(PoseLayer(
-                    image: purr, alpha: bliss,
+                    pose: purr, alpha: bliss,
                     dx: CGFloat(arch) * 13 + CGFloat(rubStroke) * 6,
                     dy: -CGFloat(arch) * 5.5,
-                    scaleX: 1 + CGFloat(arch) * 0.016,
-                    scaleY: 1 + CGFloat(arch) * 0.034,
-                    rotation: rubStroke * 0.032 + arch * 0.022,
-                    maxWidthRatio: 0.82, maxHeightRatio: 0.78
+                    scaleX: 1 + CGFloat(arch) * 0.015,
+                    scaleY: 1 + CGFloat(arch) * 0.032,
+                    rotation: rubStroke * 0.03 + arch * 0.02
                 ))
             }
             shadowW = 0.52
@@ -444,10 +513,9 @@ struct PhotoPoseStageView: View {
             let pose = pack.walk1 ?? pack.idle
             let reach = sin(p * .pi)
             layers.append(PoseLayer(
-                image: pose,
+                pose: pose,
                 dx: CGFloat(reach) * 12,
-                rotation: reach * 0.025,
-                maxWidthRatio: 0.80, maxHeightRatio: 0.76
+                rotation: reach * 0.025
             ))
             shadowW = 0.52
 
@@ -458,19 +526,17 @@ struct PhotoPoseStageView: View {
             let reach = sin(p * .pi)
             if bliss < 0.995 {
                 layers.append(PoseLayer(
-                    image: base, alpha: min(1.0, (1.0 - bliss) * 2.1),
+                    pose: base, alpha: min(1.0, (1.0 - bliss) * 2.1),
                     dx: CGFloat(reach) * 12,
-                    rotation: reach * 0.03,
-                    maxWidthRatio: 0.80, maxHeightRatio: 0.76
+                    rotation: reach * 0.028
                 ))
             }
-            if bliss > 0.005 && purr !== base {
+            if bliss > 0.005 && purr.image !== base.image {
                 layers.append(PoseLayer(
-                    image: purr, alpha: bliss,
+                    pose: purr, alpha: bliss,
                     dx: CGFloat(reach) * 14, dy: -CGFloat(reach) * 3.5,
-                    scaleY: 1 + CGFloat(reach) * 0.025,
-                    rotation: reach * 0.042,
-                    maxWidthRatio: 0.82, maxHeightRatio: 0.78
+                    scaleY: 1 + CGFloat(reach) * 0.024,
+                    rotation: reach * 0.04
                 ))
             }
             shadowW = 0.52
@@ -487,6 +553,6 @@ struct PhotoPoseStageView: View {
 
 private extension CatMotion {
     var isOneShot: Bool {
-        [.startle, .pounce, .stalk, .sleepMurmur, .wakeStretch, .loafNuzzle, .bellyNuzzle, .greetSniff, .greetRub].contains(self)
+        [.startle, .pounce, .stalk, .sleepMurmur, .wakeStretch, .loafNuzzle, .bellyNuzzle, .greetSniff, .greetRub, .puffYowl, .callOut].contains(self)
     }
 }

@@ -10,7 +10,7 @@ private enum ContactPosture {
         case .loaf, .loafNuzzle: self = .lying
         case .bellyUp, .bellyNuzzle: self = .supine
         case .watch, .groom, .wander, .approach, .chase, .playTogether, .stalk, .petRub: self = .upright
-        case .wakeStretch, .zoom, .startle, .pounce, .greetSniff, .greetRub: return nil
+        case .wakeStretch, .zoom, .startle, .pounce, .greetSniff, .greetRub, .puffYowl, .callOut: return nil
         }
     }
 

@@ -73,6 +73,8 @@ public enum CatMotion: String, CaseIterable, Codable, Equatable, Sendable {
     case petRub
     case greetSniff
     case greetRub
+    case puffYowl
+    case callOut
 }
 
 /// Additive offsets in normalized image space, suitable for applying to rig joints.
@@ -113,7 +115,7 @@ public enum CatMotionSampler {
         case .stalk, .loaf: duration = 1
         case .curlSleep, .sleepMurmur, .wakeStretch, .loafNuzzle, .bellyNuzzle: duration = 1
         case .bellyUp: duration = 1
-        case .petRub, .greetSniff, .greetRub: duration = 1
+        case .petRub, .greetSniff, .greetRub, .puffYowl, .callOut: duration = 1
         }
         let pose = sample(action, at: phase * duration)
         let offsets = pose.offsets.mapValues {
@@ -280,6 +282,14 @@ public enum CatMotionSampler {
                 y: -0.012 * 0.62 * release + 0.020 * shoulder)
             put([.leftFrontElbow, .rightFrontElbow], x: 0.010 * shoulder, y: 0.010 * shoulder)
             tail(sway: -0.012 * shoulder, lift: 0.016 * shoulder)
+        case .puffYowl:
+            let tense = sin(cycle * 3) * 0.008
+            head(x: 0.018 + tense, y: -0.015, earLift: -0.018)
+            tail(sway: tense * 2, lift: 0.04)
+        case .callOut:
+            let lift = sin(min(1, t) * .pi)
+            head(x: 0.012 * lift, y: -0.020 * lift)
+            headTilt = -0.08 * lift
         }
         return (offsets, headTilt)
     }
